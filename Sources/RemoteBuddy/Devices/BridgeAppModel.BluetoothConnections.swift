@@ -327,13 +327,7 @@ extension BridgeAppModel {
         let localization = LocalizationSnapshot(language: settings.applicationLanguage)
         let connectedProfiles = RemoteDeviceNamePolicy.sortedForCards(
             settings.remoteDeviceProfiles.filter { isRemoteConnected($0.id) },
-            modelName: { profile in
-                RemoteDeviceNamePolicy.displayName(
-                    for: profile,
-                    among: self.settings.remoteDeviceProfiles,
-                    defaultName: localization.text(profile.model.localizationKey)
-                )
-            },
+            modelName: { localization.text($0.displayNameFallbackKey) },
             systemName: { self.systemDeviceName(for: $0) }
         )
         guard let profile = RemoteDeviceNamePolicy.defaultMappingProfile(

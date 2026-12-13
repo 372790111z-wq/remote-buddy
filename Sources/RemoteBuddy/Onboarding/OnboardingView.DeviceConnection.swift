@@ -35,7 +35,7 @@ extension OnboardingView {
                 )) {
                     Text(localization.text("onboarding.remote.choose_device")).tag(Optional<UUID>.none)
                     ForEach(profiles) { profile in
-                        Text(model.systemDeviceName(for: profile) ?? localization.text(profile.model.localizationKey))
+                        Text(onboardingRemoteDisplayName(for: profile))
                             .tag(Optional(profile.id))
                     }
                 }
@@ -362,6 +362,22 @@ extension OnboardingView {
             RoundedRectangle(cornerRadius: 12)
                 .stroke(Color.orange.opacity(0.25), lineWidth: 1)
         }
+    }
+
+    func onboardingRemoteDefaultName(for profile: RemoteDeviceProfile) -> String {
+        RemoteDeviceNamePolicy.disambiguatedModelName(
+            for: profile,
+            among: settings.remoteDeviceProfiles,
+            baseModelName: localization.text(profile.displayNameFallbackKey)
+        )
+    }
+
+    func onboardingRemoteDisplayName(for profile: RemoteDeviceProfile) -> String {
+        RemoteDeviceNamePolicy.preferredDisplayName(
+            for: profile,
+            among: settings.remoteDeviceProfiles,
+            baseModelName: localization.text(profile.displayNameFallbackKey)
+        )
     }
 
     private var openBluetoothSettingsButton: some View {

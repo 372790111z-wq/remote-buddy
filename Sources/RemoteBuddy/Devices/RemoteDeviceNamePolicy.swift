@@ -1,36 +1,37 @@
 import Foundation
 
 enum RemoteDeviceNamePolicy {
-    /// nil 表示本次没有读到有效名称；空字符串表示出厂名称，调用方应清除旧缓存。
-    static func customName(
-        from rawName: String?,
-        model: RemoteModel
-    ) -> String? {
-        guard let name = observedSystemName(from: rawName) else { return nil }
-        return isFactoryName(name, model: model) ? "" : name
+    static let maximumAliasLength = 40
+
+    static func aliasCharacterCount(for raw: String) -> Int {
+        normalizedName(raw).count
     }
 
-    static func displayName(
+    static func normalizedAlias(_ raw: String?) -> String? {
+        guard let raw else { return nil }
+        let normalized = normalizedName(raw)
+        guard !normalized.isEmpty else { return nil }
+        if normalized.count <= maximumAliasLength {
+            return normalized
+        }
+        let truncated = String(normalized.prefix(maximumAliasLength))
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return truncated.isEmpty ? nil : truncated
+    }
+
+    static func preferredDisplayName(
         for profile: RemoteDeviceProfile,
         among profiles: [RemoteDeviceProfile],
-        defaultName: String
+        baseModelName: String
     ) -> String {
-        let customName = normalizedName(profile.customName)
-        let base: String
-        let peers: [RemoteDeviceProfile]
-        if customName.isEmpty {
-            base = defaultName
-            // 保留原型号编号：已改名的历史档案仍占据其保存顺序中的位置。
-            peers = profiles.filter { $0.model == profile.model }
-        } else {
-            base = customName
-            // 同名分组跨型号且包含离线档案；Swift 字符串比较区分大小写。
-            peers = profiles.filter { normalizedName($0.customName) == customName }
+        if let customName = normalizedAlias(profile.customName) {
+            return customName
         }
-        guard peers.count > 1,
-              let index = peers.firstIndex(where: { $0.id == profile.id })
-        else { return base }
-        return "\(base) \(index + 1)"
+        return disambiguatedModelName(
+            for: profile,
+            among: profiles,
+            baseModelName: baseModelName
+        )
     }
 
     static func normalizedShortIdentifier(_ raw: String?) -> String? {
@@ -188,9 +189,5 @@ enum RemoteDeviceNamePolicy {
             .components(separatedBy: .whitespacesAndNewlines)
             .filter { !$0.isEmpty }
             .joined(separator: " ")
-    }
-
-    static func isFactoryName(_ name: String, model: RemoteModel) -> Bool {
-        RemoteCatalog.descriptor(for: model).factoryNameMatcher(name)
     }
 }
