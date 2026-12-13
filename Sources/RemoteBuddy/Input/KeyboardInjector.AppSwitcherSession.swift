@@ -26,7 +26,6 @@ extension KeyboardInjector {
         private let lock = NSRecursiveLock()
         private let keyStatePoster: OwnedKeyStatePoster
         private let hardwareFlags: () -> CGEventFlags
-        private var diagnosticLogger: ((String) -> Void)?
         private var active = false
         private var registeredSyntheticModifiers: CGEventFlags = []
         private var ownedCommandFlags: CGEventFlags = [] {
@@ -100,12 +99,6 @@ extension KeyboardInjector {
             }
         }
 
-        func setDiagnosticLogger(_ logger: @escaping (String) -> Void) {
-            lock.withLock {
-                diagnosticLogger = logger
-            }
-        }
-
         private func hasPhysicalCommand() -> Bool {
             KeyboardHardwareModifierPolicy.mappedActionFlags(hardwareFlags()).contains(.maskCommand)
         }
@@ -126,16 +119,9 @@ extension KeyboardInjector {
             _ keyCode: CGKeyCode,
             isDown: Bool,
             flags: CGEventFlags,
-            excludingOwned: CGEventFlags = [],
-            role: String
+            excludingOwned: CGEventFlags = []
         ) -> Bool {
-            let logger = lock.withLock { diagnosticLogger }
-            let result = keyStatePoster(keyCode, isDown, flags, excludingOwned)
-            logger?(
-                "role=\(role) key_code=\(keyCode) edge=\(isDown ? "down" : "up") " +
-                    "command=\(flags.contains(.maskCommand)) success=\(result)"
-            )
-            return result
+            keyStatePoster(keyCode, isDown, flags, excludingOwned)
         }
 
         @discardableResult
@@ -155,7 +141,7 @@ extension KeyboardInjector {
                     ? ShortcutEventSequence.modifierFlags(for: leftCommandKeyCode)
                     : []
                 if shouldOwnCommand {
-                    guard post(leftCommandKeyCode, isDown: true, flags: .maskCommand, role: "command") else {
+                    guard post(leftCommandKeyCode, isDown: true, flags: .maskCommand) else {
                         return false
                     }
                 }
@@ -204,8 +190,8 @@ extension KeyboardInjector {
                 // if the HUD was already dismissed externally, skip Escape so we don't forward it.
                 var cancelled = true
                 if dismissSwitcher {
-                    let pressed = post(53, isDown: true, flags: .maskCommand, role: "cancel")
-                    let released = post(53, isDown: false, flags: .maskCommand, role: "cancel")
+                    let pressed = post(53, isDown: true, flags: .maskCommand)
+                    let released = post(53, isDown: false, flags: .maskCommand)
                     cancelled = pressed && released
                 }
                 let commandReleased = releaseCommandKey()
@@ -233,8 +219,7 @@ extension KeyboardInjector {
                 guard post(
                     Self.leftOptionKeyCode,
                     isDown: true,
-                    flags: [.maskCommand, .maskAlternate],
-                    role: "option"
+                    flags: [.maskCommand, .maskAlternate]
                 ) else {
                     active = true
                     return releaseCommandKey()
@@ -263,7 +248,6 @@ extension KeyboardInjector {
         private func scheduleConfirmedCommandRetry(generation: UInt64) {
             commandReleaseAttempts += 1
             guard commandReleaseAttempts < Self.maxModifierReleaseAttempts else {
-                diagnosticLogger?("confirm_command_release_blocked attempts=\(commandReleaseAttempts)")
                 return
             }
             releaseTask = scheduleRelease(Self.releaseRetryDelay(attempt: commandReleaseAttempts)) {
@@ -288,7 +272,6 @@ extension KeyboardInjector {
         private func scheduleConfirmedOptionRetry(generation: UInt64) {
             optionReleaseAttempts += 1
             guard optionReleaseAttempts < Self.maxModifierReleaseAttempts else {
-                diagnosticLogger?("confirm_option_release_blocked attempts=\(optionReleaseAttempts)")
                 return
             }
             scheduleConfirmedOptionRelease(
@@ -304,8 +287,7 @@ extension KeyboardInjector {
                 leftCommandKeyCode,
                 isDown: false,
                 flags: hasPendingOptionRelease ? [.maskAlternate] : [],
-                excludingOwned: ownedCommandFlags,
-                role: "command"
+                excludingOwned: ownedCommandFlags
             )
             if released {
                 ownedCommandPendingRelease = false
@@ -337,8 +319,7 @@ extension KeyboardInjector {
                 Self.leftOptionKeyCode,
                 isDown: false,
                 flags: ownedCommandPendingRelease ? [.maskCommand] : [],
-                excludingOwned: ShortcutEventSequence.modifierFlags(for: Self.leftOptionKeyCode),
-                role: "option"
+                excludingOwned: ShortcutEventSequence.modifierFlags(for: Self.leftOptionKeyCode)
             )
             if released {
                 hasPendingOptionRelease = false
@@ -362,8 +343,7 @@ extension KeyboardInjector {
                     leftCommandKeyCode,
                     isDown: false,
                     flags: hasPendingOptionRelease ? [.maskAlternate] : [],
-                    excludingOwned: ownedCommandFlags,
-                    role: "command"
+                    excludingOwned: ownedCommandFlags
                 )
                 if commandReleased {
                     ownedCommandPendingRelease = false
@@ -378,8 +358,7 @@ extension KeyboardInjector {
                     Self.leftOptionKeyCode,
                     isDown: false,
                     flags: ownedCommandPendingRelease ? [.maskCommand] : [],
-                    excludingOwned: ShortcutEventSequence.modifierFlags(for: Self.leftOptionKeyCode),
-                    role: "option"
+                    excludingOwned: ShortcutEventSequence.modifierFlags(for: Self.leftOptionKeyCode)
                 )
                 if optionReleased {
                     hasPendingOptionRelease = false
@@ -407,8 +386,7 @@ extension KeyboardInjector {
                 leftCommandKeyCode,
                 isDown: false,
                 flags: [],
-                excludingOwned: ownedCommandFlags,
-                role: "command"
+                excludingOwned: ownedCommandFlags
             )
             active = !released
             if released {
@@ -426,8 +404,6 @@ extension KeyboardInjector {
                             _ = self.releaseCommandKey()
                         }
                     }
-                } else {
-                    diagnosticLogger?("command_release_blocked attempts=\(releaseAttempts)")
                 }
             }
             return released
@@ -439,15 +415,15 @@ extension KeyboardInjector {
                 guard active else { return false }
                 if endBorrowedSessionIfCommandReleased() { return false }
                 let keyCode: CGKeyCode = left ? 123 : 124
-                let pressed = post(keyCode, isDown: true, flags: .maskCommand, role: "selection")
-                let released = post(keyCode, isDown: false, flags: .maskCommand, role: "selection")
+                let pressed = post(keyCode, isDown: true, flags: .maskCommand)
+                let released = post(keyCode, isDown: false, flags: .maskCommand)
                 return pressed && released
             }
         }
 
         private func postTab() -> Bool {
-            let pressed = post(48, isDown: true, flags: .maskCommand, role: "tab")
-            let released = post(48, isDown: false, flags: .maskCommand, role: "tab")
+            let pressed = post(48, isDown: true, flags: .maskCommand)
+            let released = post(48, isDown: false, flags: .maskCommand)
             return pressed && released
         }
     }

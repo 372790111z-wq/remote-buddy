@@ -32,6 +32,15 @@ struct ConfiguredButtonAction: Codable, Equatable {
     var urlString: String?
     var phraseText: String?
 
+    private enum CodingKeys: String, CodingKey {
+        case action
+        case shortcut
+        case shortcutDeliveryMode
+        case applicationProfileID
+        case urlString
+        case phraseText
+    }
+
     var storedShortcutDeliveryMode: ShortcutDeliveryMode? {
         guard action == .customShortcut, shortcut?.supportsHIDCompatibleDelivery == true else { return nil }
         return shortcutDeliveryMode == .hidCompatible ? .hidCompatible : nil
@@ -58,16 +67,23 @@ struct ConfiguredButtonAction: Codable, Equatable {
         self.shortcutDeliveryMode = storedShortcutDeliveryMode
     }
 
-    init(from decoder: Decoder) throws {
-        let values = try decoder.container(keyedBy: CodingKeys.self)
+    private init(
+        action: ButtonAction,
+        from values: KeyedDecodingContainer<CodingKeys>
+    ) throws {
         try self.init(
-            action: values.decode(ButtonAction.self, forKey: .action),
+            action: action,
             shortcut: values.decodeIfPresent(CustomKeyboardShortcut.self, forKey: .shortcut),
             shortcutDeliveryMode: values.decodeIfPresent(ShortcutDeliveryMode.self, forKey: .shortcutDeliveryMode),
             applicationProfileID: values.decodeIfPresent(UUID.self, forKey: .applicationProfileID),
             urlString: values.decodeIfPresent(String.self, forKey: .urlString),
             phraseText: values.decodeIfPresent(String.self, forKey: .phraseText)
         )
+    }
+
+    init(from decoder: Decoder) throws {
+        let values = try decoder.container(keyedBy: CodingKeys.self)
+        try self.init(action: values.decode(ButtonAction.self, forKey: .action), from: values)
     }
 
     static let disabled = ConfiguredButtonAction(action: .disabled, shortcut: nil)
@@ -84,6 +100,37 @@ struct ConfiguredButtonAction: Codable, Equatable {
             urlString: action == .openURL ? CustomActionURLPolicy.normalizedInput(urlString) : nil,
             phraseText: action == .textSnippet ? DirectPhrasePolicy.normalizedInput(phraseText) : nil
         )
+    }
+}
+
+extension ConfiguredButtonAction {
+    /// Decodes a persisted button binding while dropping entries whose `action` raw
+    /// value is unrecognized (e.g. removed actions), without failing the enclosing map.
+    struct LossyDecodedEntry: Decodable {
+        let value: ConfiguredButtonAction?
+
+        init(from decoder: Decoder) throws {
+            let values = try decoder.container(keyedBy: CodingKeys.self)
+            let rawAction = try values.decode(String.self, forKey: .action)
+            guard let action = ButtonAction(rawValue: rawAction) else {
+                self.value = nil
+                return
+            }
+            self.value = try ConfiguredButtonAction(action: action, from: values)
+        }
+    }
+
+    static func compactLossyTriggerMap(
+        _ raw: [String: [String: LossyDecodedEntry]]
+    ) -> [String: [String: ConfiguredButtonAction]] {
+        var result: [String: [String: ConfiguredButtonAction]] = [:]
+        for (buttonKey, triggers) in raw {
+            let validTriggers = triggers.compactMapValues(\.value)
+            if !validTriggers.isEmpty {
+                result[buttonKey] = validTriggers
+            }
+        }
+        return result
     }
 }
 
@@ -275,7 +322,6 @@ enum ButtonAction: String, CaseIterable, Codable, Identifiable {
     case lockScreen
     case screenshot
     // System & Media: assistive & voice
-    case focusInput
     case contextMenu
     case toggleLongRecording
     // System & Media: media, audio & display
@@ -369,7 +415,6 @@ enum ButtonAction: String, CaseIterable, Codable, Identifiable {
         case .lockScreen: return localization.text("action.lock_screen")
         case .screenshot: return localization.text("action.screenshot")
         case .contextMenu: return localization.text("action.context_menu")
-        case .focusInput: return localization.text("action.focus_input")
         case .toggleLongRecording: return localization.text("action.toggle_long_recording")
         case .playPause: return localization.text("action.play_pause")
         case .previousCommandLeft: return localization.text("action.previous_command_left")
@@ -503,7 +548,7 @@ enum ButtonAction: String, CaseIterable, Codable, Identifiable {
              .scrollUp, .scrollDown:
             return .basicKeys
         case .appSwitcher, .missionControl, .showDesktop, .notificationCenter, .spotlight,
-             .spaceLeft, .spaceRight, .lockScreen, .screenshot, .contextMenu, .focusInput,
+             .spaceLeft, .spaceRight, .lockScreen, .screenshot, .contextMenu,
              .toggleLongRecording, .playPause, .previousCommandLeft, .nextCommandRight,
              .volumeUp, .volumeDown, .volumeMute, .brightnessUp, .brightnessDown:
             return .systemAndMedia

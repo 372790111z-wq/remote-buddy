@@ -520,7 +520,6 @@ enum SettingsPageBehavior {
         settings.discardOnboardingVoiceTrial()
         settings.onboardingDevice = nil
         settings.onboardingControlSource = .unselected
-        settings.onboardingRemoteAvailability = .unselected
         settings.onboardingCompletedVersion = 0
         settings.setOnboardingStep(.permissions)
     }
@@ -627,50 +626,6 @@ struct ShortcutEditingTarget: Identifiable, Equatable {
     let trigger: ButtonTrigger
 
     var id: String { "\(button.rawValue)-\(trigger.rawValue)" }
-}
-
-struct ShortcutCaptureFeedback: Equatable {
-    enum Result: Equatable {
-        case succeeded
-        case failed(ShortcutCaptureStartFailure)
-    }
-
-    let contextID: String
-    let result: Result
-}
-
-enum CustomApplicationLearningState: Equatable {
-    case recording
-    case succeeded
-    case failed
-    case applicationMissing
-    case openFailed
-
-    var messageKey: String {
-        switch self {
-        case .recording: return "custom_application.accessibility.learning"
-        case .succeeded: return "custom_application.accessibility.learn_succeeded"
-        case .failed: return "custom_application.accessibility.learn_failed"
-        case .applicationMissing: return "custom_application.error.not_installed"
-        case .openFailed: return "custom_application.error.open_failed"
-        }
-    }
-
-    var tint: Color {
-        switch self {
-        case .recording: return .orange
-        case .succeeded: return .green
-        case .failed, .applicationMissing, .openFailed: return .red
-        }
-    }
-
-    var systemImage: String {
-        switch self {
-        case .recording: return "timer"
-        case .succeeded: return "checkmark.circle.fill"
-        case .failed, .applicationMissing, .openFailed: return "exclamationmark.triangle.fill"
-        }
-    }
 }
 
 enum MappingActionFilter: String, CaseIterable, Identifiable {

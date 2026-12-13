@@ -237,8 +237,7 @@ struct FirstUseRemoteInputDiagnostic: Equatable {
 
 struct FirstUseDiagnosticContext: Equatable {
     let step: OnboardingStep
-    let remoteAvailability: OnboardingRemoteAvailability
-    let controlMethod: OnboardingControlMethod
+    let hasSelectedControlSource: Bool
     let capabilities: OnboardingCapabilities
     let hasSelectedAudioUID: Bool
     let requiresMicrophoneSetup: Bool
@@ -248,8 +247,7 @@ struct FirstUseDiagnosticContext: Equatable {
 
     init(
         step: OnboardingStep,
-        remoteAvailability: OnboardingRemoteAvailability = .hasRemote,
-        controlMethod: OnboardingControlMethod = .physicalRemote,
+        hasSelectedControlSource: Bool = true,
         capabilities: OnboardingCapabilities,
         hasSelectedAudioUID: Bool,
         requiresMicrophoneSetup: Bool = true,
@@ -258,8 +256,7 @@ struct FirstUseDiagnosticContext: Equatable {
         runtimePermissionIssue: RuntimePermissionIssue? = nil
     ) {
         self.step = step
-        self.remoteAvailability = remoteAvailability
-        self.controlMethod = controlMethod
+        self.hasSelectedControlSource = hasSelectedControlSource
         self.capabilities = capabilities
         self.hasSelectedAudioUID = hasSelectedAudioUID
         self.requiresMicrophoneSetup = requiresMicrophoneSetup
@@ -275,7 +272,8 @@ struct FirstUseDiagnosticContext: Equatable {
         }
         guard [.remote, .controls, .voiceTrigger, .voiceTest].contains(step) else { return nil }
         if let failure = OnboardingFlowPolicy.missingRuntimePermission(
-            controlMethod: controlMethod, capabilities: capabilities
+            hasSelectedControlSource: hasSelectedControlSource,
+            capabilities: capabilities
         ) {
             return failure
         }
@@ -418,9 +416,6 @@ struct FirstUseDiagnosticSnapshot {
             "generated_at=\(Self.timestamp(generatedAt))",
             "app_version=\(appVersion)",
             "app_build=\(appBuild)",
-            "source_revision=unknown",
-            "build_channel=unknown",
-            "release_tag=unknown",
             "bundle_id=\(Bundle.main.bundleIdentifier ?? "unknown")",
             "process_id=\(ProcessInfo.processInfo.processIdentifier)",
             "process_architecture=\(Self.architecture)",
@@ -439,11 +434,10 @@ struct FirstUseDiagnosticSnapshot {
             "onboarding_voice_key_policy=\(onboardingVoiceKeyPolicy)",
             "voice_key_policy_compliant=\(voiceKeyPolicyCompliant)",
             "control_source=\(controlSource.rawValue)",
+            "has_selected_control_source=\(context.hasSelectedControlSource)",
             "voice_gesture=\(voiceBinding?.gestureMode.rawValue ?? "unresolved")",
             "voice_binding_source=\(voiceBinding?.source.rawValue ?? "unresolved")",
             "voice_binding_validation=\(voiceBinding?.validationState.rawValue ?? "unresolved")",
-            "remote_availability=\(context.remoteAvailability.rawValue)",
-            "control_method=\(context.controlMethod.rawValue)",
             "failure=\(context.failureReason?.rawValue ?? "none")",
             "runtime_permission_issue=\(context.runtimePermissionIssue?.diagnosticIdentifier ?? "none")",
             "permission_bluetooth=\(capabilities.bluetoothGranted)",
@@ -533,7 +527,7 @@ struct FirstUseDiagnosticSnapshot {
             "recent_events:"
         ]
         lines.append(contentsOf: events.suffix(20).map { event in
-            let timestamp = ISO8601DateFormatter().string(from: event.timestamp)
+            let timestamp = event.timestamp.formatted(Self.eventTimestampStyle)
             var line = "- \(timestamp) \(event.kind.rawValue) step=\(event.step.rawValue) " +
                 "elapsed_ms=\(event.elapsedMilliseconds) " +
                 "failure=\(event.failureReason?.rawValue ?? "none")"
@@ -556,11 +550,14 @@ struct FirstUseDiagnosticSnapshot {
         value.map(String.init) ?? "unknown"
     }
 
+    private static let eventTimestampStyle = Date.ISO8601FormatStyle(timeZone: TimeZone(secondsFromGMT: 0)!)
+    private static let fractionalTimestampStyle = Date.ISO8601FormatStyle(
+        includingFractionalSeconds: true,
+        timeZone: TimeZone(secondsFromGMT: 0)!
+    )
+
     private static func timestamp(_ date: Date) -> String {
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        return formatter.string(from: date)
+        date.formatted(fractionalTimestampStyle)
     }
 
     private static func stableToken(_ value: String) -> String {

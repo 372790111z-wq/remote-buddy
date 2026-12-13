@@ -45,16 +45,12 @@ struct SettingsView: View {
     @State var mappingApplicationBundleID: String?
     @State var shortcutCaptureTarget: ShortcutEditingTarget?
     @State var shortcutCaptureAction: ButtonAction = .customShortcut
-    @State var applicationShortcutCaptureProfileID: UUID?
-    @State var shortcutCaptureFeedback: ShortcutCaptureFeedback?
     @State var openURLTestFeedback: OpenURLTestFeedback?
-    @State var customApplicationLearningStates: [UUID: CustomApplicationLearningState] = [:]
     @State var bluetoothAuthorization: CBManagerAuthorization
     @State var inputMonitoringGranted: Bool
     @State var accessibilityGranted: Bool
     @State var postEventAccessGranted: Bool
     @State var integrationToolAvailability: OnboardingVoiceToolAvailability
-    @State var isRepositoryLinkCopied = false
     @State var isShowingRestoreAllDefaultsAlert = false
     @State var isPermissionRelaunchConfirmationPresented = false
     @State var isNewRemoteProbePresented = false

@@ -11,13 +11,11 @@ enum KeyboardInjector {
         PresetApplication,
         @escaping @Sendable (pid_t?, Error?) -> Void
     ) -> Void
-    typealias ApplicationFocuser = @Sendable (URL, PresetApplication, pid_t, UInt64) -> Void
     typealias CustomApplicationOpener = @Sendable (
         URL,
         CustomApplicationProfile,
         @escaping @Sendable (pid_t?, Error?) -> Void
     ) -> Void
-    typealias CustomApplicationFocuser = @Sendable (CustomApplicationProfile, pid_t, UInt64) -> Void
     typealias KeyPoster = (CGKeyCode, CGEventFlags) -> Void
     typealias KeyStatePoster = (CGKeyCode, Bool, CGEventFlags) -> Bool
     typealias PassthroughKeyStatePoster = (CGKeyCode, Bool, CGEventFlags, Bool) -> Bool
@@ -87,11 +85,9 @@ enum KeyboardInjector {
         marker == syntheticEventMarker || marker == orderedVoiceEventMarker
     }
     static let contextualMenuKeyCode: CGKeyCode = 110
-    static let functionKeyCode: CGKeyCode = 63
     static let leftCommandKeyCode: CGKeyCode = 55
-    static let rightCommandKeyCode: CGKeyCode = 54
-    /// Undocumented framework-specific attributes retained for explicit focus
-    /// actions. Automatic voice integrations never set these attributes.
+    /// Undocumented framework-specific attributes used for common phrase
+    /// insertion. Automatic voice integrations never set these attributes.
     /// Web content shells only build the accessibility tree once an assistive
     /// client announces itself, so the composer scan finds an empty shell until
     /// one of these attributes is set. `AXManualAccessibility` is the Chromium
@@ -103,18 +99,9 @@ enum KeyboardInjector {
     /// those apps.
     static let manualAccessibilityAttribute = "AXManualAccessibility"
     static let enhancedUserInterfaceAttribute = "AXEnhancedUserInterface"
-    /// The web content tree needs about one to two seconds after the attribute
-    /// is set, so the composer scan keeps retrying for longer than that.
-    static let composerFocusMaximumAttempts = 12
-    static let composerFocusRetryMilliseconds = 250
-    static var weChatBundleIdentifier: String {
-        AppIntegrationCatalog.definition(for: .weChat).bundleIdentifier
-    }
     /// One scroll action moves the conversation by this many lines; the 100ms
     /// repeat interval turns a held D-pad key into a steady scroll.
     static let scrollLineCount: Int32 = 3
-    static let focusRequests = ApplicationFocusRequestGate()
-    static let frontmostFocusRequests = ApplicationFocusRequestGate()
     static let focusQueue = DispatchQueue(
         label: "RemoteBuddy.application-focus",
         qos: .userInitiated
@@ -195,21 +182,13 @@ enum KeyboardInjector {
         applicationProfile: CustomApplicationProfile? = nil,
         applicationURL: (String) -> URL? = defaultPresetApplicationURL,
         applicationOpener: ApplicationOpener = { openApplication(at: $0, application: $1, completion: $2) },
-        applicationFocuser: @escaping ApplicationFocuser = {
-            focusApplication(at: $0, application: $1, processIdentifier: $2, requestID: $3)
-        },
         applicationOpenCompletion: @escaping @Sendable (Bool) -> Void = { _ in },
         customApplicationURL: (CustomApplicationProfile) -> URL? = resolveCustomApplicationURL,
         customApplicationOpener: CustomApplicationOpener = {
             openCustomApplication(at: $0, application: $1, completion: $2)
         },
-        customApplicationFocuser: @escaping CustomApplicationFocuser = {
-            focusCustomApplication(application: $0, processIdentifier: $1, requestID: $2)
-        },
         urlString: String? = nil,
         urlOpener: (URL) -> Bool = { NSWorkspace.shared.open($0) },
-        frontmostComposerFocuser: (@escaping @Sendable (Bool) -> Void) -> Bool = focusFrontmostComposer,
-        focusInputCompletion: @escaping @Sendable (Bool) -> Void = { _ in },
         accessibilityTrusted: () -> Bool = { isAccessibilityTrusted },
         secureInputEnabled: () -> Bool = SecureInputMonitor.isEnabled,
         keyPoster: KeyPoster = { postKey(code: $0, flags: $1) },
@@ -243,13 +222,10 @@ enum KeyboardInjector {
             return true
         }
         if let application = action.presetApplication {
-            let focusRequestID = focusRequests.begin()
             return open(
                 application,
-                focusRequestID: focusRequestID,
                 applicationURL: applicationURL,
                 applicationOpener: applicationOpener,
-                applicationFocuser: applicationFocuser,
                 completion: applicationOpenCompletion
             )
         }
@@ -258,13 +234,10 @@ enum KeyboardInjector {
                 AppLogger.shared.write("APP ACTION custom unavailable reason=profile_missing")
                 return false
             }
-            let focusRequestID = focusRequests.begin()
             return open(
                 applicationProfile,
-                focusRequestID: focusRequestID,
                 applicationURL: customApplicationURL,
                 applicationOpener: customApplicationOpener,
-                applicationFocuser: customApplicationFocuser,
                 completion: applicationOpenCompletion
             )
         }
@@ -276,10 +249,6 @@ enum KeyboardInjector {
             let opened = urlOpener(url)
             AppLogger.shared.write("URL ACTION open scheme=\(url.scheme ?? "unknown") success=\(opened)")
             return opened
-        }
-        if action == .focusInput {
-            guard accessibilityTrusted() else { return false }
-            return frontmostComposerFocuser(focusInputCompletion)
         }
         if action == .customShortcut, shortcut == nil {
             AppLogger.shared.write("SHORTCUT ACTION ignored reason=not_configured")
@@ -457,7 +426,7 @@ enum KeyboardInjector {
             }
         case .toggleTemporaryVoiceShortcut:
             return false
-        case .focusInput, .openCustomApplication, .openURL, .toggleLongRecording, .openCommonPhrases, .textSnippet, .directPassthrough:
+        case .openCustomApplication, .openURL, .toggleLongRecording, .openCommonPhrases, .textSnippet, .directPassthrough:
             break
         default:
             // Preset applications are handled before this switch via action.presetApplication.

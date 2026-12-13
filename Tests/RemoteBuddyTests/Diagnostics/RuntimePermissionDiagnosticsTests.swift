@@ -207,7 +207,6 @@ struct RuntimePermissionDiagnosticsTests {
         )
         let permissionsContext = FirstUseDiagnosticContext(
             step: .permissions,
-            controlMethod: .physicalRemote,
             capabilities: ungranted,
             hasSelectedAudioUID: false,
             runtimePermissionIssue: .permissionDesynced(signals: ["hid_filter_system_disabled"])
@@ -224,7 +223,6 @@ struct RuntimePermissionDiagnosticsTests {
         let issue = RuntimePermissionIssue.permissionDesynced(signals: ["bluetooth_unauthorized"])
         let remoteContext = FirstUseDiagnosticContext(
             step: .remote,
-            controlMethod: .physicalRemote,
             capabilities: granted,
             hasSelectedAudioUID: false,
             runtimePermissionIssue: issue
@@ -531,7 +529,6 @@ struct RuntimePermissionDiagnosticsTests {
         #expect(
             FirstUseDiagnosticContext(
                 step: .permissions,
-                controlMethod: .physicalRemote,
                 capabilities: grantedCapabilities,
                 hasSelectedAudioUID: true,
                 runtimePermissionIssue: restrictedIssue
@@ -540,7 +537,6 @@ struct RuntimePermissionDiagnosticsTests {
         #expect(
             FirstUseDiagnosticContext(
                 step: .remote,
-                controlMethod: .physicalRemote,
                 capabilities: grantedCapabilities,
                 hasSelectedAudioUID: true,
                 runtimePermissionIssue: restrictedIssue
@@ -549,7 +545,6 @@ struct RuntimePermissionDiagnosticsTests {
         #expect(
             FirstUseDiagnosticContext(
                 step: .voiceTrigger,
-                controlMethod: .physicalRemote,
                 capabilities: grantedCapabilities,
                 hasSelectedAudioUID: true,
                 runtimePermissionIssue: restrictedIssue
@@ -558,7 +553,6 @@ struct RuntimePermissionDiagnosticsTests {
         #expect(
             FirstUseDiagnosticContext(
                 step: .controls,
-                controlMethod: .physicalRemote,
                 capabilities: grantedCapabilities,
                 hasSelectedAudioUID: true,
                 runtimePermissionIssue: restrictedIssue
@@ -571,7 +565,6 @@ struct RuntimePermissionDiagnosticsTests {
         voiceAttempt.result = .externalToolNoCommit
         let voiceTestContext = FirstUseDiagnosticContext(
             step: .voiceTest,
-            controlMethod: .physicalRemote,
             capabilities: grantedCapabilities,
             hasSelectedAudioUID: true,
             voiceAttempt: voiceAttempt,
@@ -597,9 +590,34 @@ struct RuntimePermissionDiagnosticsTests {
             appLanguage: "zh-Hans",
             postEventAccessGranted: false
         )
+        #expect(firstUseSnapshot.redactedText.contains("has_selected_control_source=true"))
         #expect(firstUseSnapshot.redactedText.contains("permission_post_event=false"))
         #expect(firstUseSnapshot.redactedText.contains("failure=permission.post_event_restricted"))
         #expect(firstUseSnapshot.redactedText.contains("runtime_permission_issue=post_event_access_restricted"))
+
+        let unselectedContext = FirstUseDiagnosticContext(
+            step: .remote,
+            hasSelectedControlSource: false,
+            capabilities: grantedCapabilities,
+            hasSelectedAudioUID: true
+        )
+        let unselectedSnapshot = FirstUseDiagnosticSnapshot(
+            appVersion: "1.0",
+            appBuild: "968",
+            systemMajorVersion: 27,
+            architecture: "arm64",
+            voiceTool: .weixin,
+            voiceKeyMode: .rightOption,
+            voiceShortcutName: "Right Option",
+            context: unselectedContext,
+            voiceAttempt: voiceAttempt,
+            bluetoothStatus: "connection.status.connected_to_device",
+            buttonStatus: "button_mapping.status.connected",
+            audioStatus: "audio.output.current_format",
+            events: [],
+            appLanguage: "zh-Hans"
+        )
+        #expect(unselectedSnapshot.redactedText.contains("has_selected_control_source=false"))
 
         let settingsSnapshot = SettingsDiagnosticSnapshot(
             appVersion: "1.0",
@@ -839,12 +857,12 @@ struct RuntimePermissionDiagnosticsTests {
         settings.setAllApplicationIntegrations(enabled: false)
         let model = BridgeAppModel(settings: settings, initialAudioDevices: [])
 
-        // Fresh default uses .suggestedShortcut with unselected control method: requests Accessibility directly.
-        #expect(settings.onboardingControlMethod == .unselected)
+        // Fresh default uses .suggestedShortcut with unselected control source: requests Accessibility directly.
+        #expect(!settings.onboardingControlSource.isSelected)
         #expect(settings.remoteDeviceProfiles.isEmpty)
         #expect(model.nextHIDPermissionRequest(permissionSnapshot: missingBoth) == .accessibility)
 
-        // Plain Fn with unselected control method, no remotes, and no integrations needs neither permission.
+        // Plain Fn with unselected control source, no remotes, and no integrations needs neither permission.
         settings.voiceKeyMode = .function
         #expect(model.nextHIDPermissionRequest(permissionSnapshot: missingBoth) == .none)
 
@@ -864,7 +882,7 @@ struct RuntimePermissionDiagnosticsTests {
 
         // Selecting physical remote control or having a configured remote requests Input Monitoring first.
         settings.setOnboardingControlSource(.xiaomiRemote)
-        #expect(settings.onboardingControlMethod == .physicalRemote)
+        #expect(settings.onboardingControlSource.isSelected)
         #expect(model.nextHIDPermissionRequest(permissionSnapshot: missingBoth) == .inputMonitoring)
         #expect(model.nextHIDPermissionRequest(permissionSnapshot: missingAccessibility) == .accessibility)
         #expect(model.nextHIDPermissionRequest(permissionSnapshot: allGranted) == .none)

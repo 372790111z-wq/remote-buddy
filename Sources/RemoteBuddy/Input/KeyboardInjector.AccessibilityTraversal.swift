@@ -5,224 +5,6 @@ import Darwin
 import Foundation
 
 extension KeyboardInjector {
-    static func captureFocusedAccessibilityTargetAsync(
-        bundleIdentifier: String, completion: @escaping (AccessibilityFocusTarget?) -> Void
-    ) {
-        nonisolated(unsafe) let completion = completion
-        focusQueue.async {
-            let target = captureFocusedAccessibilityTarget(bundleIdentifier: bundleIdentifier)
-            DispatchQueue.main.async { completion(target) }
-        }
-    }
-
-    static func captureFocusedAccessibilityTarget(
-        bundleIdentifier: String
-    ) -> AccessibilityFocusTarget? {
-        guard isAccessibilityTrusted else { return nil }
-        let systemWideElement = AXUIElementCreateSystemWide()
-        guard let focusedElement = axElement(
-            systemWideElement,
-            attribute: kAXFocusedUIElementAttribute
-        ) else { return nil }
-
-        var processIdentifier: pid_t = 0
-        guard AXUIElementGetPid(focusedElement, &processIdentifier) == .success,
-              !AXSelfTargetPolicy.isOwnProcess(processIdentifier),
-              NSRunningApplication(processIdentifier: processIdentifier)?.bundleIdentifier == bundleIdentifier
-        else { return nil }
-
-        let role = axString(focusedElement, attribute: kAXRoleAttribute)
-        guard role == "AXTextArea" || role == "AXTextField",
-              axBool(focusedElement, attribute: kAXEnabledAttribute) ?? true
-        else { return nil }
-
-        var contextParts: [String] = []
-        var current = axElement(focusedElement, attribute: kAXParentAttribute)
-        var window = axElement(focusedElement, attribute: kAXWindowAttribute)
-        var ancestorCount = 0
-        while let element = current, ancestorCount < 8 {
-            let semanticText = axSemanticText(element)
-            if !semanticText.isEmpty {
-                contextParts.append(semanticText)
-            }
-            if axString(element, attribute: kAXRoleAttribute) == "AXWindow" {
-                window = window ?? element
-                break
-            }
-            current = axElement(element, attribute: kAXParentAttribute)
-            ancestorCount += 1
-        }
-
-        let context = String(contextParts.joined(separator: " ").suffix(512))
-        let target = AccessibilityFocusTarget(
-            role: role,
-            identifier: axString(focusedElement, attribute: kAXIdentifierAttribute),
-            title: axString(focusedElement, attribute: kAXTitleAttribute),
-            description: axString(focusedElement, attribute: kAXDescriptionAttribute),
-            help: axString(focusedElement, attribute: kAXHelpAttribute),
-            placeholder: axString(focusedElement, attribute: kAXPlaceholderValueAttribute),
-            context: context,
-            windowTitle: window.map { axString($0, attribute: kAXTitleAttribute) } ?? "",
-            normalizedFrame: normalizedAccessibilityFrame(
-                elementFrame: axFrame(focusedElement),
-                windowFrame: window.flatMap(axFrame)
-            )
-        )
-        let semanticText = [
-            target.identifier,
-            target.title,
-            target.description,
-            target.help,
-            target.placeholder,
-            target.context,
-        ].joined(separator: " ")
-        guard !containsSensitiveAccessibilityTerms(semanticText),
-              !semanticText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-        else { return nil }
-        return target
-    }
-
-    static func focusRecordedAccessibilityTarget(
-        _ target: AccessibilityFocusTarget,
-        processIdentifier: pid_t
-    ) -> Bool {
-        guard !AXSelfTargetPolicy.isOwnProcess(processIdentifier) else { return false }
-        let applicationElement = AXUIElementCreateApplication(processIdentifier)
-        var ranked: [(element: AXUIElement, score: Int)] = []
-        for window in applicationWindows(applicationElement) {
-            let windowFrame = axFrame(window)
-            let windowTitle = axString(window, attribute: kAXTitleAttribute)
-            for candidate in accessibilityTextCandidates(in: window) {
-                guard let score = recordedAccessibilityCandidateScore(
-                    candidate.snapshot,
-                    target: target,
-                    windowTitle: windowTitle,
-                    windowFrame: windowFrame
-                ) else { continue }
-                ranked.append((candidate.element, score))
-            }
-        }
-        ranked.sort { $0.score > $1.score }
-        guard let best = ranked.first,
-              ranked.dropFirst().first.map({ best.score - $0.score >= 40 }) ?? true
-        else { return false }
-        return focusAccessibilityElement(
-            best.element,
-            applicationElement: applicationElement,
-            requiresApplicationFocusedElement: true
-        )
-    }
-
-    static func recordedAccessibilityCandidateScore(
-        _ candidate: AccessibilityTextCandidate,
-        target: AccessibilityFocusTarget,
-        windowTitle: String,
-        windowFrame: CGRect?
-    ) -> Int? {
-        guard candidate.enabled, !candidate.protectedContent, candidate.subrole != kAXSecureTextFieldSubrole,
-              candidate.role == target.role else { return nil }
-        let semanticText = [
-            candidate.identifier,
-            candidate.title,
-            candidate.description,
-            candidate.help,
-            candidate.placeholder,
-            candidate.context,
-        ].joined(separator: " ")
-        guard !containsSensitiveAccessibilityTerms(semanticText) else { return nil }
-
-        var score = 0
-        var strongMatches = 0
-        if semanticValuesMatch(candidate.identifier, target.identifier) {
-            score += 500
-            strongMatches += 1
-        }
-        if semanticValuesMatch(candidate.placeholder, target.placeholder) {
-            score += 220
-            strongMatches += 1
-        }
-        if semanticValuesMatch(candidate.title, target.title) {
-            score += 140
-            strongMatches += 1
-        }
-        if semanticValuesMatch(candidate.description, target.description) {
-            score += 140
-            strongMatches += 1
-        }
-        if semanticValuesMatch(candidate.help, target.help) {
-            score += 100
-            strongMatches += 1
-        }
-        if semanticValuesMatch(windowTitle, target.windowTitle) {
-            score += 100
-        }
-
-        let contextSimilarity = accessibilityContextSimilarity(candidate.context, target.context)
-        score += Int(contextSimilarity * 180)
-        if contextSimilarity >= 0.5 {
-            strongMatches += 1
-        }
-
-        if let targetFrame = target.normalizedFrame,
-           let candidateFrame = normalizedAccessibilityFrame(
-               elementFrame: candidate.frame,
-               windowFrame: windowFrame
-           )
-        {
-            let distance = abs(targetFrame.x - candidateFrame.x) +
-                abs(targetFrame.y - candidateFrame.y) +
-                abs(targetFrame.width - candidateFrame.width) +
-                abs(targetFrame.height - candidateFrame.height)
-            // Geometry contributes at most 120 points. Distant or overflowing
-            // coordinates contribute nothing; never convert an unbounded Double
-            // from imported metadata or AX geometry to Int.
-            if distance.isFinite, distance < 1 {
-                score += 120 - Int(distance * 120)
-            }
-        }
-
-        guard strongMatches > 0 else { return nil }
-        return score >= 180 ? score : nil
-    }
-
-    static func normalizedAccessibilityFrame(
-        elementFrame: CGRect?,
-        windowFrame: CGRect?
-    ) -> NormalizedAccessibilityFrame? {
-        guard let elementFrame, let windowFrame,
-              windowFrame.width > 0, windowFrame.height > 0
-        else { return nil }
-        return NormalizedAccessibilityFrame(
-            x: (elementFrame.minX - windowFrame.minX) / windowFrame.width,
-            y: (elementFrame.minY - windowFrame.minY) / windowFrame.height,
-            width: elementFrame.width / windowFrame.width,
-            height: elementFrame.height / windowFrame.height
-        )
-    }
-
-    static func semanticValuesMatch(_ lhs: String, _ rhs: String) -> Bool {
-        let lhs = lhs.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        let rhs = rhs.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
-        guard !lhs.isEmpty, !rhs.isEmpty else { return false }
-        if lhs == rhs { return true }
-        return min(lhs.count, rhs.count) >= 4 && (lhs.contains(rhs) || rhs.contains(lhs))
-    }
-
-    static func accessibilityContextSimilarity(_ lhs: String, _ rhs: String) -> Double {
-        let left = accessibilityTokens(lhs)
-        let right = accessibilityTokens(rhs)
-        guard !left.isEmpty, !right.isEmpty else { return 0 }
-        return Double(left.intersection(right).count) / Double(max(left.count, right.count))
-    }
-
-    static func accessibilityTokens(_ value: String) -> Set<String> {
-        Set(
-            value.lowercased().components(
-                separatedBy: CharacterSet.alphanumerics.inverted
-            ).filter { $0.count >= 2 }
-        )
-    }
-
     static func containsSensitiveAccessibilityTerms(_ value: String) -> Bool {
         let value = value.lowercased()
         let terms = [
@@ -254,7 +36,7 @@ extension KeyboardInjector {
     }
 
     static func accessibilityTextCandidates(
-        in window: AXUIElement, integration: ApplicationIntegration? = nil,
+        in window: AXUIElement, integration: ApplicationIntegration,
         didScan: ((Int, Bool) -> Void)? = nil
     ) -> [(element: AXUIElement, snapshot: AccessibilityTextCandidate)] {
         struct PendingElement {
@@ -282,7 +64,7 @@ extension KeyboardInjector {
             let isEditor = current.role == "AXTextArea" || current.role == "AXTextField"
             let keys = contextKeys + [kAXSelectedAttribute] + (isEditor
                 ? [kAXSubroleAttribute, "AXProtectedContent", kAXEnabledAttribute, kAXFocusedAttribute] : []) +
-                (isEditor && integration != nil ? [] : accessibilityChildAttributes)
+                (isEditor ? [] : accessibilityChildAttributes)
             let attributes = accessibilityScanAttributes(current.element, keys: keys)
             let ownContext = contextKeys.compactMap { attributes[$0] as? String }
                 .filter { !$0.isEmpty }.joined(separator: " ")
@@ -297,7 +79,7 @@ extension KeyboardInjector {
                         read: { attributes[$0] })))
                 // Rich editors expose their document contents as children. Other
                 // candidate editors remain reachable through their layout parents.
-                if integration != nil { continue }
+                continue
             }
             let childContext = String(combinedContext.suffix(512))
             var children: [(node: PendingElement, priority: Int)] = []
@@ -317,7 +99,7 @@ extension KeyboardInjector {
                     }, frame: { frame }, windowFrame: windowFrame, budget: &budget)
                     else { truncated = true; break }
                     visitedElements[hash, default: []].append(child)
-                    if integration != nil, isIntegratedScanLeaf(role) { continue }
+                    if isIntegratedScanLeaf(role) { continue }
                     children.append((PendingElement(element: child, role: role, frame: frame,
                         context: childContext, selectedContext: selectedContext), priority))
                 }
@@ -338,7 +120,7 @@ extension KeyboardInjector {
         })
     }
 
-    /// Metadata-only reader shared by automatic and explicit focus scans. There
+    /// Metadata-only reader for application integration scans. There
     /// is deliberately no text value, text selection, or write operation here.
     static func accessibilityTextMetadata(role: String, frame: CGRect?, context: String,
                                           selectedContext: Bool, hasWorkBuddyComposerControls: Bool = false,
@@ -437,96 +219,6 @@ extension KeyboardInjector {
             return applicationFocusedElementMatches == true
         }
         return elementFocused || applicationFocusedElementMatches == true
-    }
-
-    static func bestComposerCandidateIndex(
-        _ candidates: [AccessibilityTextCandidate],
-        windowFrame: CGRect?
-    ) -> Int? {
-        var best: (index: Int, score: Int)?
-        for index in candidates.indices {
-            guard let score = composerCandidateScore(candidates[index], windowFrame: windowFrame) else {
-                continue
-            }
-            if best.map({ score > $0.score }) ?? true {
-                best = (index, score)
-            }
-        }
-        return best?.index
-    }
-
-    static func composerCandidateScore(
-        _ candidate: AccessibilityTextCandidate,
-        windowFrame: CGRect?
-    ) -> Int? {
-        guard candidate.enabled, !candidate.protectedContent,
-              candidate.subrole != kAXSecureTextFieldSubrole,
-              candidate.role == "AXTextArea" || candidate.role == "AXTextField" else {
-            return nil
-        }
-
-        let semanticText = [
-            candidate.identifier,
-            candidate.title,
-            candidate.description,
-            candidate.help,
-            candidate.placeholder,
-            candidate.context,
-        ]
-        .joined(separator: " ")
-        .lowercased()
-
-        let excludedTerms = [
-            "title", "rename", "api key", "apikey", "token", "password", "secret",
-            "command palette", "address bar", "approval", "permission", "code editor", "monaco",
-            "标题", "重命名", "密钥", "令牌", "密码", "审批", "权限", "代码编辑器",
-        ]
-        guard !excludedTerms.contains(where: semanticText.contains) else { return nil }
-
-        let strongTerms = [
-            "composer", "prompt-editor", "prompt_editor", "chat-input", "chat_input",
-            "message-input", "message_input", "prompt input", "message input",
-            "消息输入", "输入消息", "发送消息",
-        ]
-        let supportingTerms = [
-            "message", "prompt", "reply", "ask claude", "ask anything", "chat", "提问", "回复",
-        ]
-        let explicitlyAllowedTerms = [
-            "search", "find", "filter", "settings", "preferences", "terminal", "console", "shell", "xterm",
-            "搜索", "查找", "筛选", "设置", "偏好", "终端", "控制台",
-        ]
-        let hasStrongSemanticMatch = strongTerms.contains(where: semanticText.contains)
-        let hasSupportingSemanticMatch = supportingTerms.contains(where: semanticText.contains)
-        let hasExplicitlyAllowedMatch = explicitlyAllowedTerms.contains(where: semanticText.contains)
-        guard candidate.role == "AXTextArea" || hasStrongSemanticMatch || hasSupportingSemanticMatch ||
-                hasExplicitlyAllowedMatch else {
-            return nil
-        }
-
-        var score = candidate.role == "AXTextArea" ? 50 : 0
-        if hasStrongSemanticMatch {
-            score += 120
-        } else if hasSupportingSemanticMatch {
-            score += 70
-        } else if hasExplicitlyAllowedMatch {
-            score += 80
-        }
-
-        if let frame = candidate.frame {
-            if frame.width >= 280 { score += 25 }
-            if (24...500).contains(frame.height) { score += 10 }
-            if let windowFrame, windowFrame.width > 0, windowFrame.height > 0 {
-                if frame.width / windowFrame.width >= 0.45 { score += 30 }
-                let verticalPosition = (frame.midY - windowFrame.minY) / windowFrame.height
-                if verticalPosition >= 0.55 {
-                    score += 20
-                } else if verticalPosition <= 0.25 {
-                    score -= 15
-                }
-            }
-        }
-
-        return score >= 80 ? score : nil
     }
 
     static func axAttribute(_ element: AXUIElement, attribute: String) -> CFTypeRef? {
