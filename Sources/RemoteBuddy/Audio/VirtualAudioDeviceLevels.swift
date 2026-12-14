@@ -91,15 +91,3 @@ extension VirtualAudioDeviceDiagnosticKind {
         return .other
     }
 }
-
-extension VirtualAudioOutputDiagnosticSnapshot {
-    var configurationHealthy: Bool {
-        VirtualAudioHealthPolicy.isConfigurationHealthy(
-            hasSelectedDevice: selectedDeviceKind != .unavailable,
-            engineRunning: engineRunning,
-            playerPlaying: playerPlaying,
-            boundToSelectedDevice: boundToSelectedDevice == true
-        )
-    }
-}
-

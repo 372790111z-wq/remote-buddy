@@ -145,12 +145,6 @@ struct ProductBoundaryTests {
         }
     }
 
-    @Test func releaseTagsCanBeCompared() {
-        #expect(UpdateVersion.normalized("v26-10-11.021") == "26.10.11.021")
-        #expect(UpdateVersion.isNewer("v26-10-11.022", than: "v26-10-11.021"))
-        #expect(!UpdateVersion.isNewer("v26-10-11.021", than: "v26-10-11.022"))
-    }
-
     @Test func updateFeedOnlyUsesProductHTTPSOrigin() {
         let selection = UpdateFeedSelection(stableFeedURLString: "https://remote.zfdang.com/appcast-arm64.xml")
         #expect(selection.feedURLString == "https://remote.zfdang.com/appcast-arm64.xml")
@@ -252,7 +246,7 @@ struct ProductBoundaryTests {
     }
 
     @Test func unavailableFeaturesStayOutOfNavigation() {
-        let sections = SettingsPageBehavior.sidebarSections()
+        let sections = SettingsPageBehavior.sidebarSectionOrder
         #expect(sections.contains(.mapping))
         #expect(sections.contains(.connection))
         #expect(!SettingsSection.allCases.map(\.rawValue).contains("transcripts"))
@@ -260,7 +254,7 @@ struct ProductBoundaryTests {
     }
 
     @Test func generalOverviewIsFirstInNavigation() {
-        let sections = SettingsPageBehavior.sidebarSections()
+        let sections = SettingsPageBehavior.sidebarSectionOrder
         #expect(sections == [.general, .permissions, .connection, .integration, .mapping, .applicationIntegration, .about])
         #expect(SettingsPageBehavior.visibleSection(for: .permissions) == .permissions)
         #expect(SettingsPageBehavior.visibleSection(for: .general) == .general)
@@ -302,7 +296,6 @@ struct ProductBoundaryTests {
         #expect(tools.contains(.voiceBuddy))
         #expect(tools.contains(.other))
         #expect(OnboardingVoiceTool.voiceBuddy.applicationBundleIdentifier == "com.voicebuddy.app")
-        #expect(OnboardingVoiceTool.voiceBuddy.supportsHoldVoiceRecording)
         let profile = VoiceToolRegistry.descriptor(for: .voiceBuddy)
         #expect(profile.supportedModes == [.hold, .toggle])
         #expect(profile.installationProbe == .applicationBundle)
@@ -326,11 +319,9 @@ struct ProductBoundaryTests {
         let tool = OnboardingVoiceTool.chatterfly
         #expect(tool.applicationBundleIdentifier == "com.tencent.inputmethod.chatterfly")
         #expect(tool.preferredInputSourceID == nil)
-        #expect(tool.supportsHoldVoiceRecording)
         let profile = VoiceToolRegistry.descriptor(for: tool)
         #expect(profile.supportedModes == [.hold])
         #expect(profile.installationProbe == .applicationBundle)
-        #expect(profile.evidenceState == .pending)
         #expect(AppLinks.chatterflyWebsite.absoluteString == "https://chatterfly.tencent.com/")
         for source in [OnboardingControlSource.xiaomiRemote, .t1Remote, .chromecastRemote] {
             let plan = try #require(OnboardingVoicePairingPlan.resolve(tool: tool, controlSource: source))
@@ -763,12 +754,12 @@ struct ProductBoundaryTests {
         #expect(!settings.onboardingControlSource.isSelected)
         settings.setOnboardingControlSource(.xiaomiRemote)
         #expect(AppSettings(defaults: defaults).onboardingControlSource == .xiaomiRemote)
-        #expect(OnboardingStep.permissions.previous == nil)
-        #expect(OnboardingStep.permissions.next == .remoteAvailability)
-        #expect(OnboardingStep.remoteAvailability.next == .remote)
-        #expect(OnboardingStep.remote.next == .controls)
-        #expect(OnboardingStep.controls.next == .voiceTrigger)
-        #expect(OnboardingStep.voiceTrigger.next == .voiceTool)
+        #expect(settings.onboardingPurpose.previousStep(before: .permissions) == nil)
+        #expect(settings.onboardingPurpose.nextStep(after: .permissions) == .remoteAvailability)
+        #expect(settings.onboardingPurpose.nextStep(after: .remoteAvailability) == .remote)
+        #expect(settings.onboardingPurpose.nextStep(after: .remote) == .controls)
+        #expect(settings.onboardingPurpose.nextStep(after: .controls) == .voiceTrigger)
+        #expect(settings.onboardingPurpose.nextStep(after: .voiceTrigger) == .voiceTool)
         #expect(OnboardingStep(rawValue: "welcome") == nil)
         #expect(OnboardingStep(rawValue: "controlMethod") == nil)
         settings.completeOnboarding()

@@ -9,7 +9,6 @@ enum VoiceGestureMode: String, CaseIterable, Codable, Identifiable, Sendable {
 
 enum VoiceToolBindingSource: String, Codable, Sendable {
     case documentedDefault = "documented_default"
-    case userLearned = "user_learned"
     case manuallyConfirmed = "manually_confirmed"
 }
 
@@ -17,13 +16,6 @@ enum VoiceToolBindingValidationState: String, Codable, Sendable {
     case staged
     case verified
     case failed
-}
-
-enum VoiceToolEvidenceState: String, Codable, Sendable {
-    case verified
-    case pending
-    case stale
-    case unknown
 }
 
 enum VoiceToolInstallationProbe: String, Codable, Sendable {

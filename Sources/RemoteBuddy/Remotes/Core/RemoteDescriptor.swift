@@ -61,14 +61,12 @@ struct RemoteDescriptor: Sendable {
     let controlSource: OnboardingControlSource?
     let canStartSetup: Bool
     let localizationKey: String
-    let stableHardwareModelID: String?
     let cardFamilyOrder: Int
     let disModelNumbers: [String]
     let googleHardwareModelNumber: String?
     let photoResource: String?
     let setupIllustrationResource: String?
     let setupIconSystemName: String
-    let controlSourceIconSystemName: String
     let batteryVisibility: RemoteBatteryVisibility
     let mappingLayout: RemoteMappingLayoutSpec?
     let mappingPageSubtitleKey: String?
@@ -100,14 +98,12 @@ struct RemoteDescriptor: Sendable {
         controlSource: OnboardingControlSource? = nil,
         canStartSetup: Bool = true,
         localizationKey: String,
-        stableHardwareModelID: String? = nil,
         cardFamilyOrder: Int,
         disModelNumbers: [String] = [],
         googleHardwareModelNumber: String? = nil,
         photoResource: String? = nil,
         setupIllustrationResource: String? = nil,
         setupIconSystemName: String = "antenna.radiowaves.left.and.right",
-        controlSourceIconSystemName: String = "appletvremote.gen4.fill",
         batteryVisibility: RemoteBatteryVisibility = .always,
         mappingLayout: RemoteMappingLayoutSpec? = nil,
         mappingPageSubtitleKey: String? = nil,
@@ -138,14 +134,12 @@ struct RemoteDescriptor: Sendable {
         self.controlSource = controlSource
         self.canStartSetup = canStartSetup
         self.localizationKey = localizationKey
-        self.stableHardwareModelID = stableHardwareModelID
         self.cardFamilyOrder = cardFamilyOrder
         self.disModelNumbers = disModelNumbers
         self.googleHardwareModelNumber = googleHardwareModelNumber
         self.photoResource = photoResource
         self.setupIllustrationResource = setupIllustrationResource
         self.setupIconSystemName = setupIconSystemName
-        self.controlSourceIconSystemName = controlSourceIconSystemName
         self.batteryVisibility = batteryVisibility
         self.mappingLayout = mappingLayout
         self.mappingPageSubtitleKey = mappingPageSubtitleKey

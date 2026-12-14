@@ -508,10 +508,6 @@ enum SettingsPageBehavior {
     ]
     static let sidebarSectionOrder = sidebarSectionGroups.flatMap { $0 }
 
-    static func sidebarSections() -> [SettingsSection] {
-        sidebarSectionOrder
-    }
-
     static func initialSection(requestedSection: SettingsSection?) -> SettingsSection {
         requestedSection ?? sidebarSectionOrder.first ?? .about
     }
@@ -646,10 +642,6 @@ enum MappingActionFilter: String, CaseIterable, Identifiable {
             return [.directPassthrough, .basicKeys, .systemAndMedia, .applications, .commonPhrases, .custom]
         }
         return [.basicKeys, .systemAndMedia, .applications, .commonPhrases, .custom]
-    }
-
-    static var visibleCases: [Self] {
-        [.basicKeys, .systemAndMedia, .applications, .commonPhrases, .custom]
     }
 
     var localizationKey: String {
