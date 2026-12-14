@@ -247,9 +247,16 @@ extension OnboardingView {
     func openOnboardingURL(_ url: URL) {
         if let interactionProbe {
             interactionProbe.recordOpenedURL(url)
-        } else {
-            NSWorkspace.shared.open(url)
+            return
         }
+        PermissionDragHelperController.openSystemSettings(
+            url: url,
+            source: .onboarding,
+            settings: settings,
+            onPermissionGranted: { [weak model] in
+                model?.refreshHIDAfterPermissionChange()
+            }
+        )
     }
 }
 

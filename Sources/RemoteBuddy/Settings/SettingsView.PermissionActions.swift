@@ -53,7 +53,17 @@ extension SettingsView {
 
     func openSettingsURL(_ string: String) {
         guard let url = URL(string: string) else { return }
-        NSWorkspace.shared.open(url)
+        let source: PermissionDragHelperSource = settings.isOnboardingComplete
+            ? .settings
+            : .onboarding
+        PermissionDragHelperController.openSystemSettings(
+            url: url,
+            source: source,
+            settings: settings,
+            onPermissionGranted: { [weak model] in
+                model?.refreshHIDAfterPermissionChange()
+            }
+        )
     }
 
     func performPermissionAction(
