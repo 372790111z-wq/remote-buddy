@@ -40,7 +40,10 @@ extension SettingsView {
                     .controlSize(.large)
                 }
             }
-            .padding(.bottom, 16)
+            .padding(.bottom, 12)
+
+            GeneralAppTipsSection(defaults: settings.defaults)
+                .padding(.bottom, 18)
 
             GeneralPreferencesSectionsView(
                 settings: settings,
