@@ -316,11 +316,11 @@ struct CommonPhraseStorageTests {
             == [.ok, .left, .up, .right, .down, .mute, .home, .menu])
         #expect(CommonPhraseStore.buttons(for: .appleSiriRemoteA2854) == CommonPhraseStore.baseButtons)
         #expect(CommonPhraseStore.buttons(for: nil) == CommonPhraseStore.baseButtons)
-        #expect(CommonPhrasePanelView.size(forRows: CommonPhraseStore.extraButtonRows(for: nil)).height == 360)
-        #expect(CommonPhrasePanelView.size(forRows: CommonPhraseStore.extraButtonRows(for: .t1Remote)).height == 550)
-        #expect(CommonPhrasePanelView.size(forRows: CommonPhraseStore.extraButtonRows(for: .rc003)).height == 640)
-        #expect(CommonPhrasePanelView.size(forRows: CommonPhraseStore.extraButtonRows(for: .chromecastVoiceRemote)).height == 640)
-        #expect(CommonPhrasePanelView.size(forRows: CommonPhraseStore.extraButtonRows(for: .googleStreamerVoiceRemote)).height == 640)
+        #expect(CommonPhrasePanelView.size(forRows: CommonPhraseStore.extraButtonRows(for: nil)).height == 376)
+        #expect(CommonPhrasePanelView.size(forRows: CommonPhraseStore.extraButtonRows(for: .t1Remote)).height == 566)
+        #expect(CommonPhrasePanelView.size(forRows: CommonPhraseStore.extraButtonRows(for: .rc003)).height == 656)
+        #expect(CommonPhrasePanelView.size(forRows: CommonPhraseStore.extraButtonRows(for: .chromecastVoiceRemote)).height == 656)
+        #expect(CommonPhrasePanelView.size(forRows: CommonPhraseStore.extraButtonRows(for: .googleStreamerVoiceRemote)).height == 656)
 
         let gy3leMappings = AppSettings.defaultMappings(for: .googleStreamerVoiceRemote)
         #expect(gy3leMappings.parsedButtonBindings.count == 14)
@@ -639,13 +639,11 @@ struct CommonPhraseOwnershipTests {
         localization.select(.english)
         #expect(ButtonAction.openCommonPhrases.displayName(using: localization) == "Open Common Phrases Panel")
         #expect(localization.text("common_phrases.adjust") == "Edit Common Phrases")
-        #expect(localization.text("common_phrases.settings_hint").contains("Open Common Phrases Panel"))
         #expect(localization.text("common_phrases.error.target_changed").contains("Open Common Phrases Panel"))
 
         localization.select(.simplifiedChinese)
         #expect(ButtonAction.openCommonPhrases.displayName(using: localization) == "打开常用语快捷面板")
         #expect(localization.text("common_phrases.adjust") == "编辑常用语")
-        #expect(localization.text("common_phrases.settings_hint").contains("打开常用语快捷面板"))
         #expect(localization.text("common_phrases.error.target_changed").contains("打开常用语快捷面板"))
 
         #expect(

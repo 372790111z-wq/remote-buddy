@@ -27,7 +27,7 @@ extension SettingsView {
             Divider()
                 .padding(.horizontal, 10)
 
-            ScrollView(.vertical, showsIndicators: false) {
+            ScrollView(.vertical) {
                 VStack(spacing: 0) {
                     ForEach(Array(SettingsPageBehavior.sidebarSectionGroups.enumerated()), id: \.offset) { index, sections in
                         if index > 0 {
@@ -38,6 +38,7 @@ extension SettingsView {
                 }
                 .padding(.top, 6)
             }
+            .scrollIndicators(.automatic)
         }
         .background(Color(nsColor: .controlBackgroundColor))
     }
@@ -66,9 +67,9 @@ extension SettingsView {
                     .font(.system(size: 12, weight: .semibold))
                     .lineLimit(2)
                     .multilineTextAlignment(.center)
-                    .frame(maxWidth: .infinity)
+                    .fixedSize(horizontal: false, vertical: true)
+                    .frame(maxWidth: .infinity, minHeight: 30)
                     .padding(.horizontal, 8)
-                    .frame(height: 30)
             }
             .frame(maxWidth: .infinity)
             .padding(.vertical, 8)
@@ -144,24 +145,26 @@ extension SettingsView {
     }
 
     func settingsPage<Header: View, Content: View>(
-        contentPadding: CGFloat = 22,
+        contentPadding: CGFloat = AppTheme.contentPadding,
         @ViewBuilder header: () -> Header,
         @ViewBuilder content: @escaping () -> Content
     ) -> some View {
         VStack(spacing: 0) {
             header()
-                .padding(.horizontal, 22)
+                .padding(.horizontal, AppTheme.contentPadding)
                 .padding(.top, 12)
                 .padding(.bottom, 14)
                 .frame(maxWidth: .infinity, alignment: .leading)
 
             Divider()
+                .reportUpdateCompletionHeaderDivider()
 
-            ScrollView(.vertical, showsIndicators: false) {
+            ScrollView(.vertical) {
                 content()
                     .padding(contentPadding)
                     .frame(maxWidth: .infinity, alignment: .topLeading)
             }
+            .scrollIndicators(.automatic)
             .compatibilityScrollEdgeEffect()
         }
     }

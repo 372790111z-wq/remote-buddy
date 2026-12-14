@@ -26,6 +26,7 @@ struct SettingsView: View {
     @ObservedObject var updateInformation: UpdateInformationStore
     @EnvironmentObject var localization: LocalizationStore
     @Environment(\.colorScheme) var colorScheme
+    @Environment(\.dismissUpdateCompletionToast) var dismissUpdateCompletionToast
 
     let installAvailableUpdate: (AvailableUpdateInformation) -> Void
     let refreshUpdateInformation: () -> Void
@@ -44,6 +45,7 @@ struct SettingsView: View {
     @State var mappingActionFilter: MappingActionFilter = .basicKeys
     /// nil edits the selected remote's default mapping; a bundle ID edits that app's overrides.
     @State var mappingApplicationBundleID: String?
+    @State var pendingRemoveApplicationBundleID: String?
     @State var shortcutCaptureTarget: ShortcutEditingTarget?
     @State var shortcutCaptureAction: ButtonAction = .customShortcut
     @State var openURLTestFeedback: OpenURLTestFeedback?
@@ -119,7 +121,7 @@ struct SettingsView: View {
     }
 
     var body: some View {
-        AdaptiveSettingsViewport(minimumSize: minimumContentSize) {
+        AdaptiveSettingsViewport(minimumSize: minimumContentSize, axes: .horizontal) {
             settingsContent
         }
     }
@@ -149,8 +151,17 @@ struct SettingsView: View {
             }
 
         }
-        .onChange(of: selectedSection) { _, section in
-            if section == .mapping {
+        .onChange(of: selectedSection) { previousSection, section in
+            if SettingsPageBehavior.shouldDismissUpdateCompletionToast(
+                transitioningFrom: previousSection,
+                to: section
+            ) {
+                dismissUpdateCompletionToast()
+            }
+            if SettingsPageBehavior.shouldSelectDefaultMappingRemote(
+                transitioningFrom: previousSection,
+                to: section
+            ) {
                 model.selectDefaultMappingRemoteIfAvailable()
             }
             if section == .connection || section == .mapping {

@@ -53,7 +53,7 @@ extension SettingsView {
                 .fixedSize(horizontal: false, vertical: true)
                 HStack(spacing: 20) {
                     Rectangle()
-                        .fill(Color.primary.opacity(0.18))
+                        .fill(Color(nsColor: .separatorColor))
                         .frame(maxWidth: .infinity, minHeight: 1, maxHeight: 1)
                     Button(localization.text("settings.integration.configure")) {
                         SettingsPageBehavior.beginIntegrationSetup(
@@ -65,7 +65,7 @@ extension SettingsView {
                     .controlSize(.large)
                     .fixedSize()
                     Rectangle()
-                        .fill(Color.primary.opacity(0.18))
+                        .fill(Color(nsColor: .separatorColor))
                         .frame(maxWidth: .infinity, minHeight: 1, maxHeight: 1)
                 }
                 .padding(.vertical, 4)
@@ -91,6 +91,7 @@ extension SettingsView {
     private func integrationToolCard(_ tool: OnboardingVoiceTool) -> some View {
         let isSelected = settings.onboardingVoiceTool == tool
         let settingsLink = tool.descriptor.supplementalLink.flatMap { $0.showsInSettingsCard ? $0 : nil }
+        let activeSuccessAccent = AppTheme.successAccent(for: colorScheme)
         return VStack(alignment: .leading, spacing: 8) {
             HStack(alignment: .firstTextBaseline, spacing: 8) {
                 Text(localization.text(tool.titleKey))
@@ -99,10 +100,10 @@ extension SettingsView {
                 if isSelected {
                     Text(localization.text("settings.integration.active_badge"))
                         .font(.caption2.weight(.semibold))
-                        .foregroundStyle(.green)
+                        .foregroundStyle(activeSuccessAccent)
                         .padding(.horizontal, 8)
                         .padding(.vertical, 3)
-                        .background(Color.green.opacity(0.12), in: Capsule())
+                        .background(activeSuccessAccent.opacity(0.12), in: Capsule())
                 }
             }
             Text(localization.text(tool.detailKey))
@@ -118,13 +119,13 @@ extension SettingsView {
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .padding(16)
         .background(
-            isSelected ? Color.green.opacity(0.07) : Color.primary.opacity(0.03),
-            in: RoundedRectangle(cornerRadius: 16)
+            isSelected ? activeSuccessAccent.opacity(0.06) : Color.primary.opacity(0.03),
+            in: RoundedRectangle(cornerRadius: 16, style: .continuous)
         )
         .overlay {
-            RoundedRectangle(cornerRadius: 16)
+            RoundedRectangle(cornerRadius: 16, style: .continuous)
                 .stroke(
-                    isSelected ? Color.green.opacity(0.8) : Color.primary.opacity(0.14),
+                    isSelected ? activeSuccessAccent.opacity(0.55) : Color.primary.opacity(0.14),
                     lineWidth: isSelected ? 1.5 : 1
                 )
         }

@@ -107,18 +107,19 @@ extension SettingsView {
                 if powerState == .charging || powerState == .externalPower {
                     Image(systemName: "bolt.fill")
                         .font(.system(size: 7, weight: .bold))
-                        .foregroundStyle(Color.green)
-                        .padding(2)
-                        .background(Color(nsColor: .windowBackgroundColor), in: Circle())
+                        .foregroundStyle(Color.white)
+                        .padding(2.5)
+                        .background(AppTheme.successAccent(for: colorScheme), in: Circle())
                         .offset(x: 3, y: 3)
                 }
             }
             .frame(width: 20)
+            .accessibilityHidden(true)
 
             Text(level.map { "\($0)%" } ?? "—")
+                .help(remoteBatteryHelp(level: level, powerState: powerState))
         }
         .foregroundStyle(batteryColor(for: level))
-        .help(remoteBatteryHelp(level: level, powerState: powerState))
     }
 
     private func batterySymbol(for level: Int?) -> String {

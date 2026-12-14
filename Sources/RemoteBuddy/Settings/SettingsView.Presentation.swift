@@ -11,41 +11,45 @@ extension SettingsView {
         case .idle:
             EmptyView()
         case .checking:
-            Text(localization.text("about.version.information_title"))
-                .font(.headline)
             HStack(spacing: 10) {
                 ProgressView()
                     .controlSize(.small)
                 Text(localization.text("about.version.checking"))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         case .upToDate:
             Label(localization.text("about.version.up_to_date"), systemImage: "checkmark.circle.fill")
                 .font(.headline)
-            Text(localization.text("about.version.up_to_date_description"))
+                .foregroundStyle(AppTheme.successAccent(for: colorScheme))
+            Text(currentVersion)
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
         case .unavailable:
             Label(localization.text("about.version.information_unavailable"), systemImage: "wifi.exclamationmark")
                 .font(.headline)
-                .foregroundStyle(.orange)
+                .foregroundStyle(AppTheme.warningAccent(for: colorScheme))
             Text(localization.text("about.version.information_unavailable_description"))
                 .font(.system(size: 12))
                 .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
         case let .available(update):
-            Text(String(
-                format: localization.text("about.version.release_notes_title"),
-                locale: localization.locale,
-                arguments: [update.displayVersion]
-            ))
-            .font(.headline)
-
             if update.releaseNotes.isEmpty {
+                Label(update.displayVersion, systemImage: "arrow.down.circle.fill")
+                    .font(.headline)
+                    .foregroundStyle(Color.accentColor)
                 Text(localization.text("about.version.release_notes_unavailable"))
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
             } else {
+                Text(String(
+                    format: localization.text("about.version.release_notes_title"),
+                    locale: localization.locale,
+                    arguments: [update.displayVersion]
+                ))
+                .font(.headline)
+
                 ForEach(Array(update.releaseNotes.enumerated()), id: \.offset) { index, note in
                     HStack(alignment: .top, spacing: 6) {
                         Text("\(index + 1)")

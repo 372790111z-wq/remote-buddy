@@ -1,4 +1,5 @@
 import Foundation
+import SwiftUI
 import Testing
 @testable import RemoteBuddy
 
@@ -149,5 +150,105 @@ struct SettingsPolicyAndMappingsTests {
         #expect(settings.firstUseEvents.isEmpty)
         #expect(defaults.data(forKey: "\(AppSettings.Keys.firstUseEvents).corrupt") == corrupted)
         #expect(defaults.data(forKey: AppSettings.Keys.firstUseEvents) == nil)
+    }
+
+    @Test @MainActor func returningFromCommonPhrasesPreservesSelectedMappingRemote() {
+        #expect(!SettingsPageBehavior.shouldSelectDefaultMappingRemote(transitioningFrom: .commonPhrases, to: .mapping))
+        #expect(SettingsPageBehavior.shouldSelectDefaultMappingRemote(transitioningFrom: .general, to: .mapping))
+        #expect(SettingsPageBehavior.shouldSelectDefaultMappingRemote(transitioningFrom: .connection, to: .mapping))
+
+        let defaults = EphemeralUserDefaults()
+        let settings = AppSettings(defaults: defaults)
+        let xiaomiID = settings.registerBluetoothRemote(identifier: UUID(), model: .rc003)
+        let chromecastID = settings.registerBluetoothRemote(identifier: UUID(), model: .chromecastVoiceRemote)
+        settings.selectRemoteProfile(chromecastID)
+        let model = BridgeAppModel(settings: settings, initialAudioDevices: [])
+        model.connectedRemoteProfileIDs = [xiaomiID, chromecastID]
+
+        if SettingsPageBehavior.shouldSelectDefaultMappingRemote(transitioningFrom: .commonPhrases, to: .mapping) {
+            model.selectDefaultMappingRemoteIfAvailable()
+        }
+        #expect(settings.selectedRemoteProfileID == chromecastID)
+
+        if SettingsPageBehavior.shouldSelectDefaultMappingRemote(transitioningFrom: .general, to: .mapping) {
+            model.selectDefaultMappingRemoteIfAvailable()
+        }
+        #expect(settings.selectedRemoteProfileID == xiaomiID)
+    }
+
+    @Test func overrideFillContrastMeetsWCAGAAThresholdsInBothColorSchemes() {
+        func linearize(_ channel: Double) -> Double {
+            channel <= 0.04045 ? channel / 12.92 : pow((channel + 0.055) / 1.055, 2.4)
+        }
+        func luminance(_ rgb: (Double, Double, Double)) -> Double {
+            0.2126 * linearize(rgb.0) + 0.7152 * linearize(rgb.1) + 0.0722 * linearize(rgb.2)
+        }
+        func contrastRatio(_ bg: (Double, Double, Double), alpha: Double) -> Double {
+            let fg = (
+                alpha + (1 - alpha) * bg.0,
+                alpha + (1 - alpha) * bg.1,
+                alpha + (1 - alpha) * bg.2
+            )
+            let l1 = luminance(fg)
+            let l2 = luminance(bg)
+            return (max(l1, l2) + 0.05) / (min(l1, l2) + 0.05)
+        }
+
+        for scheme in [ColorScheme.light, .dark] {
+            let rgb = AppTheme.overrideFillRGB(for: scheme)
+            let actionContrast = contrastRatio(rgb, alpha: 1.0)
+            let triggerContrast = contrastRatio(rgb, alpha: 0.92)
+            #expect(actionContrast >= 4.5, "Override action text contrast too low for \(scheme): \(actionContrast)")
+            #expect(triggerContrast >= 4.5, "Override trigger text contrast too low for \(scheme): \(triggerContrast)")
+        }
+    }
+
+    @Test func applicationIntegrationBannerPrioritizesNewRuntimeEventsOverOldSuccessNotice() {
+        var state = ApplicationIntegrationBannerState()
+        state.showNotice(.savedAccessibility("WeChat"))
+        #expect(state.visibleBanner(runtimeStatus: nil) == .notice(.savedAccessibility("WeChat")))
+
+        // A subsequent runtime timeout/error supersedes the older save-success notice and clears it.
+        state.receiveRuntimeStatus(.focusTimedOut)
+        #expect(state.visibleBanner(runtimeStatus: .focusTimedOut) == .runtimeStatus(.focusTimedOut))
+        state.dismissVisible(runtimeStatus: .focusTimedOut)
+        #expect(state.visibleBanner(runtimeStatus: .focusTimedOut) == nil)
+
+        // Same when a non-error runtime update supersedes a save-success notice.
+        state.showNotice(.savedCoordinate("CustomApp"))
+        state.receiveRuntimeStatus(.ready)
+        #expect(state.visibleBanner(runtimeStatus: .ready) == .runtimeStatus(.ready))
+        state.dismissVisible(runtimeStatus: .ready)
+        #expect(state.visibleBanner(runtimeStatus: .ready) == nil)
+
+        // Warnings like unavailable/cancelled also override un-dismissed save-success notices.
+        state.showNotice(.savedAccessibility("ChatGPT"))
+        state.receiveRuntimeStatus(.unavailable)
+        #expect(state.visibleBanner(runtimeStatus: .unavailable) == .runtimeStatus(.unavailable))
+        state.receiveRuntimeStatus(.cancelled(.actionFailed))
+        #expect(state.visibleBanner(runtimeStatus: .cancelled(.actionFailed)) == .runtimeStatus(.cancelled(.actionFailed)))
+
+        // A new user action notice (warning or success) displays over an existing older runtime status,
+        // and dismissing a warning notice falls back to a still-active un-dismissed runtime status.
+        state = ApplicationIntegrationBannerState()
+        state.receiveRuntimeStatus(.ready)
+        #expect(state.visibleBanner(runtimeStatus: .ready) == .runtimeStatus(.ready))
+        state.showNotice(.timedOut("Antigravity"))
+        #expect(state.visibleBanner(runtimeStatus: .ready) == .notice(.timedOut("Antigravity")))
+        state.dismissVisible(runtimeStatus: .ready)
+        #expect(state.visibleBanner(runtimeStatus: .ready) == .runtimeStatus(.ready))
+
+        // Dismissing a runtime status hides it until a new status change arrives.
+        state.dismissVisible(runtimeStatus: .ready)
+        #expect(state.visibleBanner(runtimeStatus: .ready) == nil)
+        state.receiveRuntimeStatus(.unavailable)
+        #expect(state.visibleBanner(runtimeStatus: .unavailable) == .runtimeStatus(.unavailable))
+    }
+
+    @Test func switchingSettingsSectionDismissesUpdateCompletionToast() {
+        #expect(!SettingsPageBehavior.shouldDismissUpdateCompletionToast(transitioningFrom: .general, to: .general))
+        #expect(SettingsPageBehavior.shouldDismissUpdateCompletionToast(transitioningFrom: .general, to: .mapping))
+        #expect(SettingsPageBehavior.shouldDismissUpdateCompletionToast(transitioningFrom: .mapping, to: .commonPhrases))
+        #expect(SettingsPageBehavior.shouldDismissUpdateCompletionToast(transitioningFrom: .general, to: .about))
     }
 }
