@@ -1272,7 +1272,7 @@
 "voice.audio_stall_stop_notice.body" = "No voice audio was received from the remote for %d seconds, so Remote Buddy stopped recording automatically. Press the voice button again to continue.";
 
 // Action feedback HUD and visibility settings
-"notice.action.open_system_settings" = "Open System Settings";
+"notice.action.open_system_settings" = "Open Permissions";
 "notice.action.retry" = "Retry";
 "action_feedback.success.title" = "Ran “%@”";
 "action_feedback.success.repeat" = "Ran “%@” ×%@";
@@ -1283,6 +1283,7 @@
 "action_feedback.timeout.detail" = "The target app didn’t respond in time. Try again, or check whether the app is stuck.";
 "action_feedback.failure.permission_denied.context" = "Accessibility permission is missing";
 "action_feedback.failure.permission_denied.detail" = "Remote Buddy can’t send keys to other apps. Allow access, then press the button again.";
+"action_feedback.failure.input_monitoring_denied.context" = "Input Monitoring permission is missing";
 "action_feedback.failure.target_missing.context" = "Target app not found";
 "action_feedback.failure.target_missing.detail" = "The app may have moved or been removed. Choose the action again.";
 "action_feedback.failure.target_unavailable.context" = "Target app isn’t running";
