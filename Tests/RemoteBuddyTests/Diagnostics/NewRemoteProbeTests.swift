@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-only
 import Darwin
 import Foundation
+import os
 import Testing
 @testable import RemoteBuddy
 
@@ -211,6 +212,19 @@ struct NewRemoteProbeTests {
         #expect(!rendered.contains("EE EE EE"))
     }
 
+    @Test @MainActor func macOSKeyNamePreservesPrintableCharactersAndFallsBackToKeyCode() {
+        #expect(NewRemoteProbeController.macOSKeyName(for: 36, characters: "\r") == "Return")
+        #expect(NewRemoteProbeController.macOSKeyName(for: 49, characters: " ") == "Space")
+        #expect(NewRemoteProbeController.macOSKeyName(for: 126, characters: nil) == "UpArrow")
+        #expect(NewRemoteProbeController.macOSKeyName(for: 0, characters: "a") == "a")
+        #expect(NewRemoteProbeController.macOSKeyName(for: 11, characters: "b") == "b")
+        #expect(NewRemoteProbeController.macOSKeyName(for: 41, characters: "ö") == "ö")
+        #expect(NewRemoteProbeController.macOSKeyName(for: 0, characters: nil) == "Key0")
+        #expect(NewRemoteProbeController.macOSKeyName(for: 0, characters: "") == "Key0")
+        #expect(NewRemoteProbeController.macOSKeyName(for: 0, characters: "\u{0001}") == "Key0")
+        #expect(NewRemoteProbeController.macOSKeyName(for: 0, characters: "\u{007F}") == "Key0")
+    }
+
     @Test func btleServerAllZeroReleaseDoesNotMarkButtonCaptured() {
         let zeroRelease = NewRemoteProbeBTLEServerEvent(
             elapsedMilliseconds: 100,
@@ -376,40 +390,102 @@ struct NewRemoteProbeTests {
         let target = UUID()
         let other = UUID()
 
-        #expect(NewRemoteProbeBTLEServerReader.isAttributedToTarget(
+        var matchedPending: [(peripheral: UUID, timestamp: TimeInterval)] = [(target, 10.020)]
+        #expect(NewRemoteProbeBTLEServerReader.consumeAttributionResult(
             at: 10.050,
             targetPeripheral: target,
-            pendingIndications: [(target, 10.020)],
+            pendingIndications: &matchedPending,
             allowUnattributedWhenRedacted: false
-        ))
+        ) == .attributed(peripheral: target, dispatchDeltaMilliseconds: 30))
 
-        #expect(!NewRemoteProbeBTLEServerReader.isAttributedToTarget(
+        var foreignPending: [(peripheral: UUID, timestamp: TimeInterval)] = [(other, 10.020)]
+        #expect(NewRemoteProbeBTLEServerReader.consumeAttributionResult(
             at: 10.050,
             targetPeripheral: target,
-            pendingIndications: [(other, 10.020)],
+            pendingIndications: &foreignPending,
             allowUnattributedWhenRedacted: false
-        ))
+        ) == .unattributed(reason: "different_peripheral", candidatePeripherals: [other], dispatchDeltaMilliseconds: 30))
 
-        #expect(!NewRemoteProbeBTLEServerReader.isAttributedToTarget(
+        var ambiguousPending: [(peripheral: UUID, timestamp: TimeInterval)] = [(target, 10.020), (other, 10.030)]
+        #expect(NewRemoteProbeBTLEServerReader.consumeAttributionResult(
             at: 10.050,
             targetPeripheral: target,
-            pendingIndications: [(target, 10.020), (other, 10.030)],
+            pendingIndications: &ambiguousPending,
             allowUnattributedWhenRedacted: false
+        ) == .unattributed(
+            reason: "ambiguous_multiple_peripherals",
+            candidatePeripherals: [target, other].sorted { $0.uuidString < $1.uuidString },
+            dispatchDeltaMilliseconds: nil
         ))
 
-        #expect(NewRemoteProbeBTLEServerReader.isAttributedToTarget(
+        var redactedPending: [(peripheral: UUID, timestamp: TimeInterval)] = []
+        #expect(NewRemoteProbeBTLEServerReader.consumeAttributionResult(
             at: 10.500,
             targetPeripheral: target,
-            pendingIndications: [],
+            pendingIndications: &redactedPending,
             allowUnattributedWhenRedacted: true
-        ))
+        ) == .unattributed(reason: "redacted_without_indication", candidatePeripherals: [], dispatchDeltaMilliseconds: nil))
 
-        #expect(!NewRemoteProbeBTLEServerReader.isAttributedToTarget(
+        var expiredPending: [(peripheral: UUID, timestamp: TimeInterval)] = [(target, 10.000)]
+        #expect(NewRemoteProbeBTLEServerReader.consumeAttributionResult(
             at: 10.500,
             targetPeripheral: target,
-            pendingIndications: [(target, 10.000)],
+            pendingIndications: &expiredPending,
             allowUnattributedWhenRedacted: false
+        ) == .unattributed(reason: "missing_dispatch_indication", candidatePeripherals: [], dispatchDeltaMilliseconds: nil))
+    }
+
+    @MainActor
+    @Test func btleServerAttributionWithoutTargetPeripheralPreservesDiagnosticsWithoutMarkingCaptured() {
+        let observed = UUID()
+        var pending: [(peripheral: UUID, timestamp: TimeInterval)] = [(observed, 10.000)]
+
+        let result = NewRemoteProbeBTLEServerReader.consumeAttributionResult(
+            at: 10.015,
+            targetPeripheral: nil,
+            pendingIndications: &pending,
+            allowUnattributedWhenRedacted: false
+        )
+        #expect(result == .unattributed(
+            reason: "no_target_peripheral",
+            candidatePeripherals: [observed],
+            dispatchDeltaMilliseconds: 15
         ))
+        #expect(pending.isEmpty)
+
+        var redactedWithoutTarget: [(peripheral: UUID, timestamp: TimeInterval)] = []
+        #expect(NewRemoteProbeBTLEServerReader.consumeAttributionResult(
+            at: 10.500,
+            targetPeripheral: nil,
+            pendingIndications: &redactedWithoutTarget,
+            allowUnattributedWhenRedacted: true
+        ) == .unattributed(reason: "redacted_without_indication", candidatePeripherals: [], dispatchDeltaMilliseconds: nil))
+
+        let controller = NewRemoteProbeController()
+        controller.step = .captureStandardButtons
+        let okID = NewRemoteProbeButtonSlot.ok.rawValue
+        controller.selectButtonID(okID)
+        controller.btleLogCaptureEnabled = true
+
+        controller.handleBTLEServerLogEvent(
+            .report(
+                reportID: 1,
+                data: Data([0x0A, 0x00]),
+                attributedToTarget: false,
+                peripheralUUID: observed,
+                dispatchDeltaMilliseconds: 15,
+                attributionReason: "no_target_peripheral"
+            ),
+            generation: controller.btleLogCaptureGeneration
+        )
+
+        let record = controller.buttonRecords.first(where: { $0.id == okID })
+        #expect(record?.status == .pending)
+        #expect(record?.btleServerEvents.count == 1)
+        #expect(record?.btleServerEvents.first?.peripheralUUID == observed.uuidString)
+        #expect(record?.btleServerEvents.first?.dispatchDeltaMilliseconds == 15)
+        #expect(record?.btleServerEvents.first?.attributionReason == "no_target_peripheral")
+        #expect(record?.btleServerEvents.first?.attributedToTarget == false)
     }
 
     @Test func hidEventSampleFiltersAllZeroReleaseReportsAndValues() {
@@ -548,30 +624,30 @@ struct NewRemoteProbeTests {
             (target, 10.000),
         ]
 
-        #expect(NewRemoteProbeBTLEServerReader.consumeAttribution(
+        #expect(NewRemoteProbeBTLEServerReader.consumeAttributionResult(
             at: 10.016,
             targetPeripheral: target,
             pendingIndications: &pending,
             allowUnattributedWhenRedacted: false
-        ))
+        ) == .attributed(peripheral: target, dispatchDeltaMilliseconds: 16))
         #expect(pending.isEmpty)
 
         // A second report 24ms later (e.g. mouse packet without its own dispatch) must not match target.
-        #expect(!NewRemoteProbeBTLEServerReader.consumeAttribution(
+        #expect(NewRemoteProbeBTLEServerReader.consumeAttributionResult(
             at: 10.040,
             targetPeripheral: target,
             pendingIndications: &pending,
             allowUnattributedWhenRedacted: false
-        ))
+        ) == .unattributed(reason: "missing_dispatch_indication", candidatePeripherals: [], dispatchDeltaMilliseconds: nil))
 
         // Foreign indication is consumed when a foreign report arrives so later target dispatch isn't tainted.
         pending = [(other, 20.000)]
-        #expect(!NewRemoteProbeBTLEServerReader.consumeAttribution(
+        #expect(NewRemoteProbeBTLEServerReader.consumeAttributionResult(
             at: 20.010,
             targetPeripheral: target,
             pendingIndications: &pending,
             allowUnattributedWhenRedacted: false
-        ))
+        ) == .unattributed(reason: "different_peripheral", candidatePeripherals: [other], dispatchDeltaMilliseconds: 10))
         #expect(pending.isEmpty)
     }
 
@@ -604,31 +680,223 @@ struct NewRemoteProbeTests {
         }
     }
 
+    @Test func btleServerReaderResetsRunningStateOnEOFAndSupportsRestart() async throws {
+        let terminatedCount = OSAllocatedUnfairLock(initialState: 0)
+        let reader = NewRemoteProbeBTLEServerReader(
+            targetPeripheral: nil,
+            executableURL: URL(fileURLWithPath: "/usr/bin/true"),
+            arguments: [],
+            callbackQueue: DispatchQueue(label: "test.probe.btle.callback"),
+            onEvent: { event in
+                if case .terminated = event {
+                    terminatedCount.withLock { $0 += 1 }
+                }
+            }
+        )
+
+        reader.start()
+        try await waitForAsyncCondition("first EOF termination", timeout: .seconds(5), pollInterval: .milliseconds(20)) {
+            terminatedCount.withLock { $0 >= 1 } && !reader.isRunningForTesting
+        }
+
+        reader.start()
+        try await waitForAsyncCondition("second EOF termination after restart", timeout: .seconds(5), pollInterval: .milliseconds(20)) {
+            terminatedCount.withLock { $0 >= 2 } && !reader.isRunningForTesting
+        }
+    }
+
     @MainActor
-    @Test func btleServerLogCaptureIgnoresEventsWhenDisabledOrStaleGeneration() {
+    @Test func btleServerLogCaptureIgnoresEventsWhenDisabledOrStaleGenerationAndRequiresAttributionForCaptured() {
         let controller = NewRemoteProbeController()
         controller.step = .captureStandardButtons
         let okID = NewRemoteProbeButtonSlot.ok.rawValue
         controller.selectButtonID(okID)
+        let targetUUID = UUID()
 
         // Disabled capture ignores events even if generation matches.
         let initialGeneration = controller.btleLogCaptureGeneration
-        controller.handleBTLEServerLogEvent(.report(reportID: 1, data: Data([0x0A, 0x00])), generation: initialGeneration)
-        controller.handleBTLEServerLogEvent(.redacted(reportID: 1), generation: initialGeneration)
+        controller.handleBTLEServerLogEvent(
+            .report(reportID: 1, data: Data([0x0A, 0x00]), attributedToTarget: true, peripheralUUID: targetUUID, dispatchDeltaMilliseconds: 5, attributionReason: "matched_indication"),
+            generation: initialGeneration
+        )
+        controller.handleBTLEServerLogEvent(
+            .redacted(reportID: 1, attributedToTarget: false, peripheralUUID: nil, dispatchDeltaMilliseconds: nil, attributionReason: "redacted_without_indication"),
+            generation: initialGeneration
+        )
         #expect(controller.buttonRecords.first(where: { $0.id == okID })?.btleServerEvents.isEmpty == true)
         #expect(!controller.btleLogRedactedObserved)
 
-        // Enabled capture accepts matching generation.
+        // Enabled capture records unattributed non-zero reports as observed candidates without marking captured.
         controller.btleLogCaptureEnabled = true
         let activeGeneration = controller.btleLogCaptureGeneration
-        controller.handleBTLEServerLogEvent(.report(reportID: 1, data: Data([0x0A, 0x00])), generation: activeGeneration)
+        controller.handleBTLEServerLogEvent(
+            .report(reportID: 1, data: Data([0x0A, 0x00]), attributedToTarget: false, peripheralUUID: nil, dispatchDeltaMilliseconds: nil, attributionReason: "missing_dispatch_indication"),
+            generation: activeGeneration
+        )
         #expect(controller.buttonRecords.first(where: { $0.id == okID })?.btleServerEvents.count == 1)
+        #expect(controller.buttonRecords.first(where: { $0.id == okID })?.status == .pending)
+
+        // Confirmed target-attributed non-zero report marks captured.
+        controller.handleBTLEServerLogEvent(
+            .report(reportID: 1, data: Data([0x0A, 0x00]), attributedToTarget: true, peripheralUUID: targetUUID, dispatchDeltaMilliseconds: 6, attributionReason: "matched_indication"),
+            generation: activeGeneration
+        )
+        #expect(controller.buttonRecords.first(where: { $0.id == okID })?.btleServerEvents.count == 2)
         #expect(controller.buttonRecords.first(where: { $0.id == okID })?.status == .captured)
 
-        // Stopping advances generation; late events from the old generation are ignored even if re-enabled.
+        // Stopping advances generation; late events from the old generation are ignored.
         controller.stopBTLELogCapture()
-        controller.handleBTLEServerLogEvent(.redacted(reportID: 1), generation: activeGeneration)
-        #expect(controller.buttonRecords.first(where: { $0.id == okID })?.btleServerEvents.count == 1)
+        controller.handleBTLEServerLogEvent(
+            .redacted(reportID: 1, attributedToTarget: false, peripheralUUID: nil, dispatchDeltaMilliseconds: nil, attributionReason: "redacted_without_indication"),
+            generation: activeGeneration
+        )
+        #expect(controller.buttonRecords.first(where: { $0.id == okID })?.btleServerEvents.count == 2)
         #expect(!controller.btleLogRedactedObserved)
+    }
+
+    @MainActor
+    @Test func btleServerLogCapturePrioritizesConfirmedReportsAndDecouplesStatusFromStorageLimit() {
+        let controller = NewRemoteProbeController()
+        controller.step = .captureStandardButtons
+        let okID = NewRemoteProbeButtonSlot.ok.rawValue
+        controller.selectButtonID(okID)
+        controller.btleLogCaptureEnabled = true
+        let targetUUID = UUID()
+        let generation = controller.btleLogCaptureGeneration
+
+        // Fill capacity with 20 unattributed reports; status must stay pending.
+        for index in 0..<NewRemoteProbeController.maxBTLEServerEventsPerButton {
+            controller.handleBTLEServerLogEvent(
+                .report(
+                    reportID: 1,
+                    data: Data([0xAA, UInt8(index)]),
+                    attributedToTarget: false,
+                    peripheralUUID: nil,
+                    dispatchDeltaMilliseconds: nil,
+                    attributionReason: "missing_dispatch_indication"
+                ),
+                generation: generation
+            )
+        }
+        #expect(controller.buttonRecords.first(where: { $0.id == okID })?.btleServerEvents.count == 20)
+        #expect(controller.buttonRecords.first(where: { $0.id == okID })?.status == .pending)
+
+        // A 21st confirmed target report must mark captured and replace an unattributed entry.
+        controller.handleBTLEServerLogEvent(
+            .report(
+                reportID: 1,
+                data: Data([0x0D, 0x00]),
+                attributedToTarget: true,
+                peripheralUUID: targetUUID,
+                dispatchDeltaMilliseconds: 4,
+                attributionReason: "matched_indication"
+            ),
+            generation: generation
+        )
+        let okRecord = controller.buttonRecords.first(where: { $0.id == okID })
+        #expect(okRecord?.status == .captured)
+        #expect(okRecord?.btleServerEvents.count == 20)
+        #expect(okRecord?.btleServerEvents.contains(where: { $0.shouldMarkButtonCaptured && $0.rawHex == "0D 00" }) == true)
+
+        // Attributed non-capturing (all-zero release) capacity must also yield to a confirmed press.
+        let homeID = NewRemoteProbeButtonSlot.home.rawValue
+        controller.selectButtonID(homeID)
+        for _ in 0..<NewRemoteProbeController.maxBTLEServerEventsPerButton {
+            controller.handleBTLEServerLogEvent(
+                .report(
+                    reportID: 1,
+                    data: Data([0x00, 0x00]),
+                    attributedToTarget: true,
+                    peripheralUUID: targetUUID,
+                    dispatchDeltaMilliseconds: 4,
+                    attributionReason: "matched_indication"
+                ),
+                generation: generation
+            )
+        }
+        #expect(controller.buttonRecords.first(where: { $0.id == homeID })?.status == .pending)
+        controller.handleBTLEServerLogEvent(
+            .report(
+                reportID: 1,
+                data: Data([0x05, 0x00]),
+                attributedToTarget: true,
+                peripheralUUID: targetUUID,
+                dispatchDeltaMilliseconds: 5,
+                attributionReason: "matched_indication"
+            ),
+            generation: generation
+        )
+        let homeRecord = controller.buttonRecords.first(where: { $0.id == homeID })
+        #expect(homeRecord?.status == .captured)
+        #expect(homeRecord?.btleServerEvents.count == 20)
+        #expect(homeRecord?.btleServerEvents.contains(where: { $0.shouldMarkButtonCaptured && $0.rawHex == "05 00" }) == true)
+
+        // Diagnostic export must surface the confirmed report even when preceded by >12 unattributed reports.
+        let exportText = NewRemoteProbeReport(
+            generatedAt: Date(timeIntervalSince1970: 1_764_926_400),
+            appVersion: "test",
+            appBuild: "1",
+            macOSVersion: "15.8.3",
+            macOSBuild: "24H241",
+            architecture: "arm64",
+            userBrandName: "Test",
+            userModelLabel: "Remote",
+            userNotes: "",
+            bleMetadata: NewRemoteProbeDeviceMetadata(),
+            gattServices: [],
+            atvv: NewRemoteProbeATVVSummary(),
+            hidCandidate: nil,
+            btleLogCaptureEnabled: true,
+            btleLogProfileStatus: "installed",
+            btleLogRedactedObserved: false,
+            buttonRecords: okRecord.map { [$0] } ?? [],
+            tapVoiceAttempt: NewRemoteProbeVoiceModeAttempt(mode: .tapMode),
+            holdVoiceAttempt: NewRemoteProbeVoiceModeAttempt(mode: .holdMode),
+            hostInitiatedVoiceAttempt: NewRemoteProbeVoiceModeAttempt(mode: .hostInitiatedMicOpen),
+            probeLogLines: []
+        ).renderedLogText()
+        #expect(exportText.contains("hex=0D 00 attributed=true"))
+
+        // Custom (freeform) capture must also prioritize confirmed events and mark captured after 20 unattributed reports.
+        controller.step = .captureCustomButtons
+        controller.beginFreeformButtonCapture()
+        controller.freeformButtonLabel = "Menu"
+        for index in 0..<NewRemoteProbeController.maxBTLEServerEventsPerButton {
+            controller.handleBTLEServerLogEvent(
+                .report(
+                    reportID: 1,
+                    data: Data([0xBB, UInt8(index)]),
+                    attributedToTarget: false,
+                    peripheralUUID: nil,
+                    dispatchDeltaMilliseconds: nil,
+                    attributionReason: "missing_dispatch_indication"
+                ),
+                generation: generation
+            )
+        }
+        controller.handleBTLEServerLogEvent(
+            .report(
+                reportID: 1,
+                data: Data([0x11, 0x00]),
+                attributedToTarget: true,
+                peripheralUUID: targetUUID,
+                dispatchDeltaMilliseconds: 6,
+                attributionReason: "matched_indication"
+            ),
+            generation: generation
+        )
+        #expect(controller.freeformButtonBTLEEvents.count == 20)
+        #expect(controller.freeformButtonBTLEEvents.contains(where: { $0.shouldMarkButtonCaptured && $0.rawHex == "11 00" }))
+        controller.commitFreeformButtonAndPrepareNext()
+        let customRecord = controller.buttonRecords.last
+        #expect(customRecord?.customLabel == "Menu")
+        #expect(customRecord?.status == .captured)
+
+        // Subsequent custom capture without confirmed events must not inherit the prior captured flag.
+        controller.beginFreeformButtonCapture()
+        controller.freeformButtonLabel = "Empty"
+        controller.commitFreeformButtonAndPrepareNext()
+        #expect(controller.buttonRecords.last?.customLabel == "Empty")
+        #expect(controller.buttonRecords.last?.status == .noIOHIDEvent)
     }
 }

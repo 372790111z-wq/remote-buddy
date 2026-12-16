@@ -1094,6 +1094,7 @@
 "application_integration.custom.notice.saved_coordinate" = "Saved the window-position fallback target for %@.";
 "application_integration.custom.notice.open_failed" = "Could not open %@. Verify that the app is installed.";
 "application_integration.custom.notice.timed_out" = "Input recording for %@ timed out. You can try again at any time.";
+"application_integration.custom.notice.save_failed" = "Could not save the custom configuration for “%@”. Check whether an enabled built-in integration uses the same app.";
 "application_integration.custom.delete_confirm.title" = "Remove This Custom App?";
 "application_integration.custom.delete_confirm.message" = "“%@” and its recorded input focus target will be removed.";
 "application_integration.capture.waiting_app" = "Waiting for %@…";
@@ -1253,7 +1254,7 @@
 "g9n9n.btle_log.action.open_device_management" = "Device Management";
 "g9n9n.btle_log.action.recheck" = "Recheck";
 "g9n9n.btle_log.hid_binding_missing" = "This remote is not bound to an HID device yet. Select its HID device below before pressing OK.";
-"g9n9n.btle_log.privacy_note" = "Privacy & scope: This unsigned profile enables private logging only for com.apple.bluetooth so Remote Buddy can recover dropped reports from your paired Google remote (such as G9N9N or GY3LE). Other devices are ignored, logs are not persisted or uploaded, and you can remove the profile or turn off this toggle anytime.";
+"g9n9n.btle_log.privacy_note" = "Privacy & scope: This unsigned profile enables private logging only for com.apple.bluetooth so Remote Buddy can recover dropped reports from your configured Google remote (G9N9N or GY3LE). Other devices are ignored, system Bluetooth logs are not archived and nothing is uploaded; when app troubleshooting logging is enabled, local app logs record device IDs and raw button reports. You can remove the profile or turn off this toggle anytime.";
 "connection.device.button_integration" = "Button Integration";
 "connection.g9n9n.integration.native_hid" = "Standard System HID";
 "connection.g9n9n.integration.native_hid_with_gatt" = "Standard System HID + TV GATT";
@@ -1451,10 +1452,8 @@
 "settings.general.tips.detect_new_remote.summary" = "Use About → Detect New Remote to export a plain-text Bluetooth & HID protocol report (no audio or transcripts) and submit it on GitHub to help add your device.";
 
 // Permission drag helper floating card
-"permission.drag_helper.drag" = "Drag";
 "permission.drag_helper.hint.input_monitoring" = "Drag into Input Monitoring";
 "permission.drag_helper.hint.accessibility" = "Drag into Accessibility";
-"permission.drag_helper.idle" = "Ready to drag";
 "permission.drag_helper.checking" = "Checking permission…";
 "permission.drag_helper.waiting" = "Turn on the switch in the list";
 "permission.drag_helper.added" = "Permission granted";

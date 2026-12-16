@@ -428,11 +428,67 @@ struct BTLEServerReportLogTests {
         </dict>
         </plist>
         """.data(using: .utf8)!
+        let btServerAndBluetoothdDebugXML = """
+        <?xml version="1.0" encoding="UTF-8"?>
+        <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+        <plist version="1.0">
+        <dict>
+            <key>_computerlevel</key>
+            <array>
+                <dict>
+                    <key>ProfileItems</key>
+                    <array>
+                        <dict>
+                            <key>PayloadType</key>
+                            <string>com.apple.system.logging</string>
+                            <key>PayloadContent</key>
+                            <dict>
+                                <key>Subsystems</key>
+                                <dict>
+                                    <key>com.apple.bluetooth</key>
+                                    <dict>
+                                        <key>BTLEServer</key>
+                                        <dict>
+                                            <key>Enable-Private-Data</key>
+                                            <true/>
+                                            <key>Level</key>
+                                            <dict>
+                                                <key>Enable</key>
+                                                <string>debug</string>
+                                            </dict>
+                                        </dict>
+                                        <key>bluetoothd</key>
+                                        <dict>
+                                            <key>Enable-Private-Data</key>
+                                            <true/>
+                                            <key>Level</key>
+                                            <dict>
+                                                <key>Enable</key>
+                                                <string>Debug</string>
+                                            </dict>
+                                        </dict>
+                                    </dict>
+                                </dict>
+                            </dict>
+                        </dict>
+                    </array>
+                </dict>
+            </array>
+        </dict>
+        </plist>
+        """.data(using: .utf8)!
+
         #expect(!BluetoothLoggingProfileService.isBluetoothPrivateLoggingInstalled(profilesXMLData: bluetoothWithoutDebugLevelXML))
         #expect(BluetoothLoggingProfileService.status(fromProfilesXMLData: bluetoothWithoutDebugLevelXML) == .notInstalled)
         #expect(!BluetoothLoggingProfileService.isBluetoothPrivateLoggingInstalled(profilesXMLData: systemOnlyLoggingXML))
         #expect(BluetoothLoggingProfileService.status(fromProfilesXMLData: systemOnlyLoggingXML) == .notInstalled)
-        #expect(BluetoothLoggingProfileService.status(fromProfilesXMLData: btServerDebugCaseInsensitiveXML) == .installed)
+        // BTLEServer alone without bluetoothd redacts peripheral UUID indications and cannot attribute reports.
+        #expect(!BluetoothLoggingProfileService.isBluetoothPrivateLoggingInstalled(profilesXMLData: btServerDebugCaseInsensitiveXML))
+        #expect(BluetoothLoggingProfileService.status(fromProfilesXMLData: btServerDebugCaseInsensitiveXML) == .notInstalled)
+        #expect(BluetoothLoggingProfileService.inspectBluetoothLoggingDetails(fromProfilesXMLData: btServerDebugCaseInsensitiveXML)?.missingCategories == ["bluetoothd"])
+        // Both BTLEServer and bluetoothd enabled satisfies recovery readiness.
+        #expect(BluetoothLoggingProfileService.isBluetoothPrivateLoggingInstalled(profilesXMLData: btServerAndBluetoothdDebugXML))
+        #expect(BluetoothLoggingProfileService.status(fromProfilesXMLData: btServerAndBluetoothdDebugXML) == .installed)
 
         let unrelatedComputerLevelXML = """
         <?xml version="1.0" encoding="UTF-8"?>
@@ -891,6 +947,7 @@ struct BTLEServerReportLogTests {
 
     @Test func circuitBreakerStopsRepeatedQuickFailuresAndResetsOnReconnectOrRestart() async throws {
         let launchCount = OSAllocatedUnfairLock(initialState: 0)
+        let restartDelayCalls = OSAllocatedUnfairLock(initialState: 0)
         let circuitOpenCount = OSAllocatedUnfairLock(initialState: 0)
         let logs = OSAllocatedUnfairLock(initialState: [String]())
 
@@ -911,7 +968,10 @@ struct BTLEServerReportLogTests {
             },
             maxConsecutiveQuickFailures: 3,
             quickFailureWindow: 10.0,
-            restartDelay: { _ in 0.01 }
+            restartDelay: { _ in
+                restartDelayCalls.withLock { $0 += 1 }
+                return 0.01
+            }
         )
         defer { source.stop() }
         source.start()
@@ -919,23 +979,23 @@ struct BTLEServerReportLogTests {
         try await waitForAsyncCondition("first circuit open", timeout: .seconds(15), pollInterval: .milliseconds(10)) {
             circuitOpenCount.withLock { $0 >= 1 }
         }
-        try await Task.sleep(for: .milliseconds(100))
         #expect(launchCount.withLock { $0 } == 3)
+        #expect(restartDelayCalls.withLock { $0 } == 2)
         #expect(logs.withLock { $0.contains("HID BTLE_LOG circuit_open failures=3") })
 
         // Unchanged target synchronization and unrelated peripheral events keep the circuit open.
         source.updatePeripherals([remote])
         source.notifyPeripheralReconnected(UUID())
-        try await Task.sleep(for: .milliseconds(100))
         #expect(launchCount.withLock { $0 } == 3)
+        #expect(restartDelayCalls.withLock { $0 } == 2)
 
         // Confirmed reconnect of a target peripheral resets the breaker and relaunches until tripping again.
         source.notifyPeripheralReconnected(remote)
         try await waitForAsyncCondition("relaunched after reconnect and second circuit open", timeout: .seconds(15), pollInterval: .milliseconds(10)) {
             circuitOpenCount.withLock { $0 >= 2 }
         }
-        try await Task.sleep(for: .milliseconds(100))
         #expect(launchCount.withLock { $0 } == 6)
+        #expect(restartDelayCalls.withLock { $0 } == 4)
 
         // Adding a new target peripheral resets the breaker.
         source.updatePeripherals([remote, UUID()])
@@ -961,7 +1021,7 @@ struct BTLEServerReportLogTests {
         _ = attributor.accept(indication(remote, at: 10.120), peripherals: [remote], onDrop: recordDrop)
         #expect(
             attributor.accept(report("1: {length = 1, bytes = 0x00}", at: 10.130), peripherals: [remote], onDrop: recordDrop)
-                == .report(.init(peripheral: remote, reportID: 1, data: Data([0x00])))
+                == .report(.init(peripheral: remote, reportID: 1, data: Data([0x00]), isAmbiguousReleaseCancellation: true))
         )
         #expect(drops.isEmpty)
 
@@ -980,7 +1040,7 @@ struct BTLEServerReportLogTests {
         _ = attributor.accept(indication(remote, at: 20.150), peripherals: [remote], onDrop: recordDrop)
         #expect(
             attributor.accept(report("1: {length = 1, bytes = 0x00}", at: 20.160), peripherals: [remote], onDrop: recordDrop)
-                == .report(.init(peripheral: remote, reportID: 1, data: Data([0x00])))
+                == .report(.init(peripheral: remote, reportID: 1, data: Data([0x00]), isAmbiguousReleaseCancellation: true))
         )
         #expect(drops.isEmpty)
 
@@ -1019,5 +1079,37 @@ struct BTLEServerReportLogTests {
         #expect(drops.last?.reason == "tainted_by_other_peripheral")
         #expect(drops.last?.reportID == 1)
         #expect(drops.last?.isRelease == true)
+    }
+
+    @Test @MainActor func bluetoothLogKeyRecoveryPolicyIsRestrictedToGoogleATVVRemotes() {
+        #expect(ChromecastG9N9NDescriptor.descriptor.supportsBluetoothLogKeyRecovery)
+        #expect(GoogleStreamerGY3LEDescriptor.descriptor.supportsBluetoothLogKeyRecovery)
+        #expect(!RemoteCatalog.descriptor(for: .rc003).supportsBluetoothLogKeyRecovery)
+        #expect(!T1RemoteDescriptor.descriptor.supportsBluetoothLogKeyRecovery)
+        #expect(!RemoteCatalog.descriptor(for: .appleSiriRemoteA2854).supportsBluetoothLogKeyRecovery)
+
+        let gy3leProfile = RemoteDeviceProfile(
+            model: .googleStreamerVoiceRemote,
+            bluetoothIdentifier: UUID(),
+            hidInputMode: .bluetoothLogRecovery,
+            mappings: AppSettings.defaultMappings(for: .googleStreamerVoiceRemote)
+        )
+        #expect(gy3leProfile.effectiveHIDInputMode == .bluetoothLogRecovery)
+
+        let g9n9nProfile = RemoteDeviceProfile(
+            model: .chromecastVoiceRemote,
+            bluetoothIdentifier: UUID(),
+            hidInputMode: .bluetoothLogRecovery,
+            mappings: AppSettings.defaultMappings(for: .chromecastVoiceRemote)
+        )
+        #expect(g9n9nProfile.effectiveHIDInputMode == .bluetoothLogRecovery)
+
+        let xiaomiProfile = RemoteDeviceProfile(
+            model: .rc003,
+            bluetoothIdentifier: UUID(),
+            hidInputMode: .bluetoothLogRecovery,
+            mappings: AppSettings.defaultMappings(for: .rc003)
+        )
+        #expect(xiaomiProfile.effectiveHIDInputMode == .full)
     }
 }

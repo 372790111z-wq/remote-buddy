@@ -91,11 +91,14 @@ final class NewRemoteProbeController: NSObject, ObservableObject {
     @Published private(set) var buttonRecords: [NewRemoteProbeButtonRecord] = NewRemoteProbeButtonSlot.allCases.map {
         NewRemoteProbeButtonRecord(slot: $0)
     }
+    static let maxBTLEServerEventsPerButton = 20
+
     @Published var isCapturingFreeformButton = false
     @Published var freeformButtonLabel: String = ""
     @Published private(set) var freeformButtonEvents: [NewRemoteProbeHIDEventSample] = []
     @Published private(set) var freeformButtonMacOSKeyEvents: [NewRemoteProbeMacOSKeyEvent] = []
     @Published private(set) var freeformButtonBTLEEvents: [NewRemoteProbeBTLEServerEvent] = []
+    private var freeformButtonHasCapturedBTLEEvent = false
 
     @Published var btleLogCaptureEnabled = false
     @Published private(set) var btleLogProfileStatus: BluetoothLoggingProfileStatus = .unknown
@@ -135,6 +138,8 @@ final class NewRemoteProbeController: NSObject, ObservableObject {
     private var localKeyEventMonitor: Any?
     private var btleServerLogReader: NewRemoteProbeBTLEServerReader?
     private(set) var btleLogCaptureGeneration: UInt64 = 0
+    private var btleLogProfileRefreshTask: Task<Void, Never>?
+    private var btleLogProfileRefreshGeneration: UInt64 = 0
 
     private static let discoveryServiceUUIDs: [CBUUID] = [
         CBUUID(string: ATVVProtocol.serviceUUID),
@@ -233,6 +238,9 @@ final class NewRemoteProbeController: NSObject, ObservableObject {
         voiceMicOpenDelayTask = nil
         voiceMicOpenFallbackTask?.cancel()
         voiceMicOpenFallbackTask = nil
+        btleLogProfileRefreshTask?.cancel()
+        btleLogProfileRefreshTask = nil
+        btleLogProfileRefreshGeneration &+= 1
         pendingHostMicOpenAfterReconnect = false
         shouldMaintainBLEConnection = false
         isReconnectingBLE = false
@@ -469,9 +477,14 @@ final class NewRemoteProbeController: NSObject, ObservableObject {
     }
 
     func refreshBTLELogProfileStatus() {
-        Task { @MainActor [weak self] in
+        btleLogProfileRefreshTask?.cancel()
+        btleLogProfileRefreshGeneration &+= 1
+        let generation = btleLogProfileRefreshGeneration
+        btleLogProfileRefreshTask = Task { @MainActor [weak self] in
             let status = await BluetoothLoggingProfileService.detectInstalledStatus()
-            self?.btleLogProfileStatus = status
+            guard let self, !Task.isCancelled, self.btleLogProfileRefreshGeneration == generation else { return }
+            self.btleLogProfileStatus = status
+            self.btleLogProfileRefreshTask = nil
         }
     }
 
@@ -512,47 +525,94 @@ final class NewRemoteProbeController: NSObject, ObservableObject {
         _ event: NewRemoteProbeBTLEServerReader.Event,
         generation: UInt64
     ) {
+        guard generation == btleLogCaptureGeneration else { return }
+        if case let .terminated(reason) = event {
+            btleServerLogReader = nil
+            btleLogCaptureEnabled = false
+            log("BTLE_LOG capture terminated reason=\(reason)")
+            return
+        }
         guard btleLogCaptureEnabled,
-              generation == btleLogCaptureGeneration,
               step == .captureStandardButtons || step == .captureCustomButtons
         else { return }
         let elapsed = elapsedMs(since: buttonCaptureStartUptime)
         let sample: NewRemoteProbeBTLEServerEvent
         switch event {
-        case let .report(reportID, data):
+        case let .report(reportID, data, attributedToTarget, peripheralUUID, dispatchDeltaMilliseconds, attributionReason):
             let hex = data.map { String(format: "%02X", $0) }.joined(separator: " ")
             sample = NewRemoteProbeBTLEServerEvent(
                 elapsedMilliseconds: elapsed,
                 reportID: Int(reportID),
                 byteCount: data.count,
                 rawHex: hex,
-                isRedacted: false
+                isRedacted: false,
+                attributedToTarget: attributedToTarget,
+                peripheralUUID: peripheralUUID?.uuidString,
+                dispatchDeltaMilliseconds: dispatchDeltaMilliseconds,
+                attributionReason: attributionReason
             )
-        case let .redacted(reportID):
+        case let .redacted(reportID, attributedToTarget, peripheralUUID, dispatchDeltaMilliseconds, attributionReason):
             btleLogRedactedObserved = true
             sample = NewRemoteProbeBTLEServerEvent(
                 elapsedMilliseconds: elapsed,
                 reportID: Int(reportID),
                 byteCount: nil,
                 rawHex: nil,
-                isRedacted: true
+                isRedacted: true,
+                attributedToTarget: attributedToTarget,
+                peripheralUUID: peripheralUUID?.uuidString,
+                dispatchDeltaMilliseconds: dispatchDeltaMilliseconds,
+                attributionReason: attributionReason
             )
+        case .terminated:
+            return
         }
 
         if step == .captureCustomButtons {
-            if isCapturingFreeformButton, freeformButtonBTLEEvents.count < 20 {
-                freeformButtonBTLEEvents.append(sample)
+            guard isCapturingFreeformButton else { return }
+            if sample.shouldMarkButtonCaptured {
+                freeformButtonHasCapturedBTLEEvent = true
             }
+            Self.recordBTLEEvent(sample, into: &freeformButtonBTLEEvents)
             return
         }
 
         guard let index = buttonRecords.firstIndex(where: { $0.id == activeButtonID && $0.slot != nil }) else { return }
-        if buttonRecords[index].btleServerEvents.count < 20 {
-            buttonRecords[index].btleServerEvents.append(sample)
-            if sample.shouldMarkButtonCaptured {
-                buttonRecords[index].status = .captured
-            }
+        if sample.shouldMarkButtonCaptured {
+            buttonRecords[index].status = .captured
         }
+        Self.recordBTLEEvent(sample, into: &buttonRecords[index].btleServerEvents)
+    }
+
+    static func recordBTLEEvent(
+        _ sample: NewRemoteProbeBTLEServerEvent,
+        into events: inout [NewRemoteProbeBTLEServerEvent],
+        limit: Int = maxBTLEServerEventsPerButton
+    ) {
+        if events.count < limit {
+            events.append(sample)
+            return
+        }
+        let incomingPriority = btleEventPriority(sample)
+        guard incomingPriority > 0 else { return }
+        let evictIndex: Int?
+        if let unattributedIndex = events.firstIndex(where: { !$0.attributedToTarget }) {
+            evictIndex = unattributedIndex
+        } else if incomingPriority == 2,
+                  let nonCapturingIndex = events.firstIndex(where: { !$0.shouldMarkButtonCaptured }) {
+            evictIndex = nonCapturingIndex
+        } else {
+            evictIndex = nil
+        }
+        guard let evictIndex else { return }
+        events.remove(at: evictIndex)
+        events.append(sample)
+    }
+
+    private static func btleEventPriority(_ event: NewRemoteProbeBTLEServerEvent) -> Int {
+        if event.shouldMarkButtonCaptured { return 2 }
+        if event.attributedToTarget { return 1 }
+        return 0
     }
 
     // MARK: - Step 2: BLE / GATT / ATVV Probe
@@ -790,6 +850,7 @@ final class NewRemoteProbeController: NSObject, ObservableObject {
         freeformButtonEvents.removeAll()
         freeformButtonMacOSKeyEvents.removeAll()
         freeformButtonBTLEEvents.removeAll()
+        freeformButtonHasCapturedBTLEEvent = false
         buttonCaptureStartUptime = ProcessInfo.processInfo.systemUptime
     }
 
@@ -797,6 +858,7 @@ final class NewRemoteProbeController: NSObject, ObservableObject {
         freeformButtonEvents.removeAll()
         freeformButtonMacOSKeyEvents.removeAll()
         freeformButtonBTLEEvents.removeAll()
+        freeformButtonHasCapturedBTLEEvent = false
         buttonCaptureStartUptime = ProcessInfo.processInfo.systemUptime
     }
 
@@ -806,6 +868,7 @@ final class NewRemoteProbeController: NSObject, ObservableObject {
         let customID = "custom-\(UUID().uuidString.prefix(8))"
         let hasEvents = freeformButtonEvents.contains(where: \.shouldMarkButtonCaptured) ||
             !freeformButtonMacOSKeyEvents.isEmpty ||
+            freeformButtonHasCapturedBTLEEvent ||
             freeformButtonBTLEEvents.contains(where: \.shouldMarkButtonCaptured)
         let record = NewRemoteProbeButtonRecord(
             customID: customID,
@@ -822,6 +885,7 @@ final class NewRemoteProbeController: NSObject, ObservableObject {
         freeformButtonEvents.removeAll()
         freeformButtonMacOSKeyEvents.removeAll()
         freeformButtonBTLEEvents.removeAll()
+        freeformButtonHasCapturedBTLEEvent = false
         buttonCaptureStartUptime = ProcessInfo.processInfo.systemUptime
     }
 
@@ -831,6 +895,7 @@ final class NewRemoteProbeController: NSObject, ObservableObject {
         freeformButtonEvents.removeAll()
         freeformButtonMacOSKeyEvents.removeAll()
         freeformButtonBTLEEvents.removeAll()
+        freeformButtonHasCapturedBTLEEvent = false
     }
 
     func removeCustomButton(id: String) {
@@ -1353,7 +1418,7 @@ final class NewRemoteProbeController: NSObject, ObservableObject {
         return names.isEmpty ? ["none"] : names
     }
 
-    private static func macOSKeyName(for keyCode: Int, characters: String?) -> String {
+    static func macOSKeyName(for keyCode: Int, characters: String?) -> String {
         switch keyCode {
         case 36: return "Return"
         case 48: return "Tab"
@@ -1371,11 +1436,10 @@ final class NewRemoteProbeController: NSObject, ObservableObject {
         case 125: return "DownArrow"
         case 126: return "UpArrow"
         default:
-            if let characters, !characters.isEmpty {
-                let scalar = characters.unicodeScalars.first!
-                if scalar.value >= 0x20 && scalar.value != 0x7F {
-                    return characters
-                }
+            if let characters, !characters.isEmpty,
+               let scalar = characters.unicodeScalars.first,
+               scalar.value >= 0x20 && scalar.value != 0x7F {
+                return characters
             }
             return "Key\(keyCode)"
         }

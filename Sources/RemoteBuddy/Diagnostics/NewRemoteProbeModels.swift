@@ -152,6 +152,32 @@ struct NewRemoteProbeBTLEServerEvent: Equatable, Codable {
     let byteCount: Int?
     let rawHex: String?
     let isRedacted: Bool
+    let attributedToTarget: Bool
+    let peripheralUUID: String?
+    let dispatchDeltaMilliseconds: Int?
+    let attributionReason: String?
+
+    init(
+        elapsedMilliseconds: Int,
+        reportID: Int,
+        byteCount: Int?,
+        rawHex: String?,
+        isRedacted: Bool,
+        attributedToTarget: Bool = true,
+        peripheralUUID: String? = nil,
+        dispatchDeltaMilliseconds: Int? = nil,
+        attributionReason: String? = nil
+    ) {
+        self.elapsedMilliseconds = elapsedMilliseconds
+        self.reportID = reportID
+        self.byteCount = byteCount
+        self.rawHex = rawHex
+        self.isRedacted = isRedacted
+        self.attributedToTarget = attributedToTarget
+        self.peripheralUUID = peripheralUUID
+        self.dispatchDeltaMilliseconds = dispatchDeltaMilliseconds
+        self.attributionReason = attributionReason
+    }
 
     var isAllZeroRelease: Bool {
         guard !isRedacted, let rawHex, !rawHex.isEmpty else { return false }
@@ -160,12 +186,15 @@ struct NewRemoteProbeBTLEServerEvent: Equatable, Codable {
     }
 
     var shouldMarkButtonCaptured: Bool {
-        !isRedacted && !isAllZeroRelease
+        attributedToTarget && !isRedacted && !isAllZeroRelease
     }
 
     var compactSummary: String {
         if isRedacted {
             return "BTLE id=\(reportID) <private>"
+        }
+        if !attributedToTarget {
+            return "BTLE id=\(reportID) \(rawHex ?? "") (unattributed)"
         }
         return "BTLE id=\(reportID) \(rawHex ?? "")"
     }
@@ -779,12 +808,27 @@ struct NewRemoteProbeReport: Equatable {
                         lines.append("  HID +\(event.elapsedMilliseconds)ms VALUE id=\(event.reportID) page=\(page) usage=\(usage) val=\(event.integerValue ?? 0)")
                     }
                 }
-                for btleEvent in record.btleServerEvents.prefix(12) {
+                let prioritizedBTLEEvents =
+                    record.btleServerEvents.filter(\.shouldMarkButtonCaptured) +
+                    record.btleServerEvents.filter { $0.attributedToTarget && !$0.shouldMarkButtonCaptured } +
+                    record.btleServerEvents.filter { !$0.attributedToTarget }
+                for btleEvent in prioritizedBTLEEvents.prefix(12) {
+                    var line: String
                     if btleEvent.isRedacted {
-                        lines.append("  BTLE_LOG +\(btleEvent.elapsedMilliseconds)ms REDACTED id=\(btleEvent.reportID)")
+                        line = "  BTLE_LOG +\(btleEvent.elapsedMilliseconds)ms REDACTED id=\(btleEvent.reportID) attributed=\(btleEvent.attributedToTarget)"
                     } else {
-                        lines.append("  BTLE_LOG +\(btleEvent.elapsedMilliseconds)ms REPORT id=\(btleEvent.reportID) bytes=\(btleEvent.byteCount ?? 0) hex=\(btleEvent.rawHex ?? "")")
+                        line = "  BTLE_LOG +\(btleEvent.elapsedMilliseconds)ms REPORT id=\(btleEvent.reportID) bytes=\(btleEvent.byteCount ?? 0) hex=\(btleEvent.rawHex ?? "") attributed=\(btleEvent.attributedToTarget)"
                     }
+                    if let peripheral = btleEvent.peripheralUUID, !peripheral.isEmpty {
+                        line += " peripheral=\(peripheral)"
+                    }
+                    if let deltaMs = btleEvent.dispatchDeltaMilliseconds {
+                        line += " delta_ms=\(deltaMs)"
+                    }
+                    if let reason = btleEvent.attributionReason, !reason.isEmpty {
+                        line += " reason=\(reason)"
+                    }
+                    lines.append(line)
                 }
                 for keyEvent in record.macOSKeyEvents.prefix(12) {
                     if keyEvent.kind == "systemDefined" {

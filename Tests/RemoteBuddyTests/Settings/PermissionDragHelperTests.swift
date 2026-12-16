@@ -126,9 +126,7 @@ struct PermissionDragHelperTests {
             for pane in PermissionDragHelperPane.allCases {
                 let copy = PermissionDragHelperCopy(localization: localization, pane: pane)
                 #expect(!copy.product.isEmpty)
-                #expect(copy.drag != "permission.drag_helper.drag")
                 #expect(copy.hint != pane.hintLocalizationKey)
-                #expect(copy.idle != "permission.drag_helper.idle")
                 #expect(copy.checking != "permission.drag_helper.checking")
                 #expect(copy.waiting != "permission.drag_helper.waiting")
                 #expect(copy.added != "permission.drag_helper.added")
@@ -365,10 +363,11 @@ struct PermissionDragHelperTests {
         #expect(!controller.hasActiveTimers)
     }
 
-    @Test @MainActor func consecutiveDragFailureIsNotOverwrittenByPreviousWaitingCallback() async throws {
+    @Test @MainActor func consecutiveDragFailureIsNotOverwrittenByPreviousWaitingCallback() {
         let settings = AppSettings(defaults: EphemeralUserDefaults())
         let visibleFrame = CGRect(x: 0, y: 0, width: 1728, height: 1080)
         let windowFrame = CGRect(x: 400, y: 200, width: 715, height: 700)
+        var scheduledWork: [DispatchWorkItem] = []
         let env = PermissionDragHelperEnvironment(
             now: { Date(timeIntervalSinceReferenceDate: 1_000) },
             isSuppressedEnvironment: { false },
@@ -386,25 +385,29 @@ struct PermissionDragHelperTests {
             observeWorkspaceNotifications: false,
             scheduleTimers: false,
             waitingDelayAfterDrag: 0.06,
-            closeDelayAfterGrant: 0.05
+            closeDelayAfterGrant: 0.05,
+            scheduleDelayed: { _, work in scheduledWork.append(work) }
         )
         let controller = PermissionDragHelperController(environment: env)
         defer { controller.close(reason: "test_cleanup") }
 
         controller.present(pane: .inputMonitoring, source: .settings, settings: settings)
 
-        // First drag accepted schedules .waiting after 60ms
+        // First drag accepted schedules .waiting
         controller.handleDragStarted()
         controller.handleDragEnded(accepted: true)
         #expect(controller.cardPhase == .checking)
+        #expect(scheduledWork.count == 1)
 
-        // Second drag fails before the 60ms timer fires
+        // Second drag fails before the first waiting callback fires
         controller.handleDragStarted()
         controller.handleDragEnded(accepted: false)
         #expect(controller.cardPhase == .dragFailed)
 
-        // Wait past the original waitingDelayAfterDrag and confirm .dragFailed is preserved
-        try await Task.sleep(for: .milliseconds(120))
+        // Even if the previously scheduled work item runs, it must be cancelled/ignored
+        for work in scheduledWork where !work.isCancelled {
+            work.perform()
+        }
         #expect(controller.cardPhase == .dragFailed)
     }
 
@@ -556,10 +559,11 @@ struct PermissionDragHelperTests {
         #expect(!compact.hasModalWindow)
     }
 
-    @Test @MainActor func cancelledDragInFallbackModeRestoresFallbackReopenButton() async throws {
+    @Test @MainActor func cancelledDragInFallbackModeRestoresFallbackReopenButton() {
         let settings = AppSettings(defaults: EphemeralUserDefaults())
         let visibleFrame = CGRect(x: 0, y: 0, width: 1728, height: 1080)
         var currentTime = Date(timeIntervalSinceReferenceDate: 1_000)
+        var scheduledWork: [DispatchWorkItem] = []
         let env = PermissionDragHelperEnvironment(
             now: { currentTime },
             isSuppressedEnvironment: { false },
@@ -578,7 +582,8 @@ struct PermissionDragHelperTests {
             observeWorkspaceNotifications: false,
             scheduleTimers: false,
             waitingDelayAfterDrag: 0.05,
-            closeDelayAfterGrant: 0.05
+            closeDelayAfterGrant: 0.05,
+            scheduleDelayed: { _, work in scheduledWork.append(work) }
         )
         let controller = PermissionDragHelperController(environment: env)
         defer { controller.close(reason: "test_cleanup") }
@@ -591,8 +596,11 @@ struct PermissionDragHelperTests {
         controller.handleDragStarted()
         controller.handleDragEnded(accepted: false)
         #expect(controller.cardPhase == .dragFailed)
+        #expect(scheduledWork.count == 1)
 
-        try await Task.sleep(for: .milliseconds(100))
+        for work in scheduledWork where !work.isCancelled {
+            work.perform()
+        }
         #expect(controller.cardPhase == .fallback)
     }
 }

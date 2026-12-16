@@ -10,18 +10,39 @@ import os
 /// Unlike the G9N9N production recovery reader, this probe reader does not restrict report
 /// shapes to G9N9N layouts so unknown remotes' 1–16 byte reports can be observed and logged.
 final class NewRemoteProbeBTLEServerReader: @unchecked Sendable {
-    enum Event: Sendable {
-        case report(reportID: UInt32, data: Data)
-        case redacted(reportID: UInt32)
+    enum AttributionResult: Equatable, Sendable {
+        case attributed(peripheral: UUID, dispatchDeltaMilliseconds: Int)
+        case unattributed(reason: String, candidatePeripherals: [UUID], dispatchDeltaMilliseconds: Int?)
+    }
+
+    enum Event: Sendable, Equatable {
+        case report(
+            reportID: UInt32,
+            data: Data,
+            attributedToTarget: Bool,
+            peripheralUUID: UUID?,
+            dispatchDeltaMilliseconds: Int?,
+            attributionReason: String
+        )
+        case redacted(
+            reportID: UInt32,
+            attributedToTarget: Bool,
+            peripheralUUID: UUID?,
+            dispatchDeltaMilliseconds: Int?,
+            attributionReason: String
+        )
+        case terminated(reason: String)
     }
 
     private let targetPeripheral: UUID?
     private let onEvent: @Sendable (Event) -> Void
     private let executableURL: URL
     private let arguments: [String]
+    private let callbackQueue: DispatchQueue
     private let queue = DispatchQueue(label: "RemoteBuddy.NewRemoteProbeBTLEServerReader")
     private struct ResourceState {
         var running = false
+        var launchID: UUID?
         var process: Process?
         var output: FileHandle?
         var readSource: DispatchSourceRead?
@@ -38,17 +59,20 @@ final class NewRemoteProbeBTLEServerReader: @unchecked Sendable {
             "stream", "--style", "ndjson", "--level", "debug",
             "--predicate", BTLEServerReportLog.predicate,
         ],
+        callbackQueue: DispatchQueue = .main,
         onEvent: @escaping @Sendable (Event) -> Void
     ) {
         self.targetPeripheral = targetPeripheral
         self.executableURL = executableURL
         self.arguments = arguments
+        self.callbackQueue = callbackQueue
         self.onEvent = onEvent
     }
 
     deinit {
         let (readSource, process) = resourceLock.withLock { state -> (DispatchSourceRead?, Process?) in
             state.running = false
+            state.launchID = nil
             let readSource = state.readSource
             let process = state.process
             state.readSource = nil
@@ -63,6 +87,10 @@ final class NewRemoteProbeBTLEServerReader: @unchecked Sendable {
         queue.sync {
             resourceLock.withLock { $0.process?.processIdentifier }
         }
+    }
+
+    var isRunningForTesting: Bool {
+        resourceLock.withLock { $0.running }
     }
 
     func start() {
@@ -90,13 +118,24 @@ final class NewRemoteProbeBTLEServerReader: @unchecked Sendable {
 
     private func launch() {
         guard resourceLock.withLock({ $0.running && $0.process == nil }) else { return }
+        let launchID = UUID()
         let process = Process()
         process.executableURL = executableURL
         process.arguments = arguments
         let pipe = Pipe()
         let output = pipe.fileHandleForReading
+        // Prevent unrelated concurrent child processes from inheriting pipe FDs and stalling EOF.
+        _ = fcntl(output.fileDescriptor, F_SETFD, FD_CLOEXEC)
+        _ = fcntl(pipe.fileHandleForWriting.fileDescriptor, F_SETFD, FD_CLOEXEC)
         process.standardOutput = pipe
         process.standardError = FileHandle.nullDevice
+        process.terminationHandler = { [weak self] exitedProcess in
+            let status = exitedProcess.terminationStatus
+            guard let self else { return }
+            self.queue.async {
+                self.handleProcessExit(launchID: launchID, terminationStatus: status)
+            }
+        }
         lineBuffer.reset()
         pendingIndications.removeAll()
 
@@ -117,6 +156,7 @@ final class NewRemoteProbeBTLEServerReader: @unchecked Sendable {
             }
             let installed = resourceLock.withLock { state -> Bool in
                 guard state.running, state.process == nil else { return false }
+                state.launchID = launchID
                 state.process = process
                 state.output = output
                 state.readSource = readSource
@@ -130,9 +170,20 @@ final class NewRemoteProbeBTLEServerReader: @unchecked Sendable {
                 Self.tearDownResources(readSource: nil, process: process, queue: queue)
             }
         } catch {
+            process.terminationHandler = nil
             try? pipe.fileHandleForWriting.close()
             try? output.close()
-            resourceLock.withLock { $0.running = false }
+            let wasRunning = resourceLock.withLock { state -> Bool in
+                let previous = state.running
+                state.running = false
+                state.launchID = nil
+                return previous
+            }
+            if wasRunning {
+                callbackQueue.async { [onEvent] in
+                    onEvent(.terminated(reason: "launch_failed"))
+                }
+            }
         }
     }
 
@@ -145,17 +196,68 @@ final class NewRemoteProbeBTLEServerReader: @unchecked Sendable {
         }
         if bytesRead > 0 {
             chunk.count = bytesRead
-            lineBuffer.append(
-                chunk,
-                shouldContinue: { self.resourceLock.withLock { $0.running } },
-                onTruncated: {},
-                onLine: { [weak self] lineData in
-                    self?.processLine(lineData)
-                }
-            )
+            appendOutputChunk(chunk)
         } else if bytesRead == 0 || (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) {
+            let reason = bytesRead == 0 ? "eof" : "read_error_\(errno)"
+            let wasRunning = resourceLock.withLock { state -> Bool in
+                let previous = state.running
+                state.running = false
+                state.launchID = nil
+                return previous
+            }
             releaseResources()
+            lineBuffer.reset()
+            pendingIndications.removeAll()
+            if wasRunning {
+                callbackQueue.async { [onEvent] in
+                    onEvent(.terminated(reason: reason))
+                }
+            }
         }
+    }
+
+    private func handleProcessExit(launchID: UUID, terminationStatus: Int32) {
+        guard let output = resourceLock.withLock({ state -> FileHandle? in
+            guard state.running, state.launchID == launchID else { return nil }
+            return state.output
+        }) else { return }
+
+        let fd = output.fileDescriptor
+        while resourceLock.withLock({ $0.running && $0.launchID == launchID }) {
+            var chunk = Data(count: 16 * 1_024)
+            let bytesRead = chunk.withUnsafeMutableBytes { rawBuffer -> Int in
+                guard let base = rawBuffer.baseAddress else { return -1 }
+                return Darwin.read(fd, base, rawBuffer.count)
+            }
+            guard bytesRead > 0 else { break }
+            chunk.count = bytesRead
+            appendOutputChunk(chunk)
+        }
+
+        let wasRunning = resourceLock.withLock { state -> Bool in
+            guard state.running, state.launchID == launchID else { return false }
+            state.running = false
+            state.launchID = nil
+            return true
+        }
+        guard wasRunning else { return }
+        releaseResources()
+        lineBuffer.reset()
+        pendingIndications.removeAll()
+        callbackQueue.async { [onEvent] in
+            onEvent(.terminated(reason: "exit_\(terminationStatus)"))
+        }
+    }
+
+    private func appendOutputChunk(_ chunk: Data) {
+        lineBuffer.append(
+            chunk,
+            shouldContinue: { self.resourceLock.withLock { $0.running } },
+            onTruncated: {},
+            onLine: { [weak self] lineData in
+                self?.processLine(lineData)
+            }
+        )
     }
 
     private func processLine(_ lineData: Data) {
@@ -170,70 +272,130 @@ final class NewRemoteProbeBTLEServerReader: @unchecked Sendable {
 
         case let .redactedReport(reportID, timestamp):
             pendingIndications.removeAll { timestamp - $0.timestamp > BTLEServerReportLog.attributionWindow }
-            let matchedTarget = isAttributedToTarget(at: timestamp, allowUnattributedWhenRedacted: true)
-            guard matchedTarget else { return }
-            DispatchQueue.main.async { [onEvent] in
-                onEvent(.redacted(reportID: reportID))
+            let attribution = Self.consumeAttributionResult(
+                at: timestamp,
+                targetPeripheral: targetPeripheral,
+                pendingIndications: &pendingIndications,
+                allowUnattributedWhenRedacted: true
+            )
+            switch attribution {
+            case let .attributed(peripheral, deltaMs):
+                callbackQueue.async { [onEvent] in
+                    onEvent(.redacted(
+                        reportID: reportID,
+                        attributedToTarget: true,
+                        peripheralUUID: peripheral,
+                        dispatchDeltaMilliseconds: deltaMs,
+                        attributionReason: "matched_indication"
+                    ))
+                }
+            case let .unattributed(reason, candidates, deltaMs):
+                guard reason != "different_peripheral" else { return }
+                let candidate = candidates.count == 1 ? candidates[0] : nil
+                callbackQueue.async { [onEvent] in
+                    onEvent(.redacted(
+                        reportID: reportID,
+                        attributedToTarget: false,
+                        peripheralUUID: candidate,
+                        dispatchDeltaMilliseconds: deltaMs,
+                        attributionReason: reason
+                    ))
+                }
             }
 
         case let .report(report, timestamp):
             pendingIndications.removeAll { timestamp - $0.timestamp > BTLEServerReportLog.attributionWindow }
-            let matchedTarget = isAttributedToTarget(at: timestamp, allowUnattributedWhenRedacted: false)
-            guard matchedTarget else { return }
-            DispatchQueue.main.async { [onEvent] in
-                onEvent(.report(reportID: report.reportID, data: report.data))
+            let attribution = Self.consumeAttributionResult(
+                at: timestamp,
+                targetPeripheral: targetPeripheral,
+                pendingIndications: &pendingIndications,
+                allowUnattributedWhenRedacted: false
+            )
+            switch attribution {
+            case let .attributed(peripheral, deltaMs):
+                callbackQueue.async { [onEvent] in
+                    onEvent(.report(
+                        reportID: report.reportID,
+                        data: report.data,
+                        attributedToTarget: true,
+                        peripheralUUID: peripheral,
+                        dispatchDeltaMilliseconds: deltaMs,
+                        attributionReason: "matched_indication"
+                    ))
+                }
+            case let .unattributed(reason, candidates, deltaMs):
+                guard reason != "different_peripheral" else { return }
+                let candidate = candidates.count == 1 ? candidates[0] : nil
+                let fullReason: String
+                if candidates.count > 1 {
+                    let joined = candidates.map(\.uuidString).joined(separator: ",")
+                    fullReason = "\(reason):\(joined)"
+                } else {
+                    fullReason = reason
+                }
+                callbackQueue.async { [onEvent] in
+                    onEvent(.report(
+                        reportID: report.reportID,
+                        data: report.data,
+                        attributedToTarget: false,
+                        peripheralUUID: candidate,
+                        dispatchDeltaMilliseconds: deltaMs,
+                        attributionReason: fullReason
+                    ))
+                }
             }
         }
     }
 
-    static func consumeAttribution(
+    static func consumeAttributionResult(
         at timestamp: TimeInterval,
         targetPeripheral: UUID?,
         pendingIndications: inout [(peripheral: UUID, timestamp: TimeInterval)],
         allowUnattributedWhenRedacted: Bool
-    ) -> Bool {
+    ) -> AttributionResult {
         let validIndices = pendingIndications.indices.filter { index in
             let delta = timestamp - pendingIndications[index].timestamp
             return delta >= -0.005 && delta <= BTLEServerReportLog.attributionWindow
         }
         if !validIndices.isEmpty {
             let distinct = Set(validIndices.map { pendingIndications[$0].peripheral })
-            guard distinct.count == 1, let only = distinct.first else { return false }
-            pendingIndications.remove(at: validIndices[0])
-            if let targetPeripheral {
-                return only == targetPeripheral
+            guard distinct.count == 1, let only = distinct.first else {
+                let sortedCandidates = Array(distinct).sorted { $0.uuidString < $1.uuidString }
+                return .unattributed(
+                    reason: "ambiguous_multiple_peripherals",
+                    candidatePeripherals: sortedCandidates,
+                    dispatchDeltaMilliseconds: nil
+                )
             }
-            return true
+            let matchedIndication = pendingIndications.remove(at: validIndices[0])
+            let deltaMs = Int(((timestamp - matchedIndication.timestamp) * 1_000).rounded())
+            guard let targetPeripheral else {
+                return .unattributed(
+                    reason: "no_target_peripheral",
+                    candidatePeripherals: [only],
+                    dispatchDeltaMilliseconds: deltaMs
+                )
+            }
+            if only != targetPeripheral {
+                return .unattributed(
+                    reason: "different_peripheral",
+                    candidatePeripherals: [only],
+                    dispatchDeltaMilliseconds: deltaMs
+                )
+            }
+            return .attributed(peripheral: only, dispatchDeltaMilliseconds: deltaMs)
         }
-        // When the logging profile is not installed, bluetoothd also redacts the peripheral UUID.
         if allowUnattributedWhenRedacted {
-            return true
+            return .unattributed(
+                reason: "redacted_without_indication",
+                candidatePeripherals: [],
+                dispatchDeltaMilliseconds: nil
+            )
         }
-        // Accept dispatch-less all-zero release reports when no other device was active.
-        return pendingIndications.isEmpty && targetPeripheral == nil
-    }
-
-    static func isAttributedToTarget(
-        at timestamp: TimeInterval,
-        targetPeripheral: UUID?,
-        pendingIndications: [(peripheral: UUID, timestamp: TimeInterval)],
-        allowUnattributedWhenRedacted: Bool
-    ) -> Bool {
-        var copy = pendingIndications
-        return consumeAttribution(
-            at: timestamp,
-            targetPeripheral: targetPeripheral,
-            pendingIndications: &copy,
-            allowUnattributedWhenRedacted: allowUnattributedWhenRedacted
-        )
-    }
-
-    private func isAttributedToTarget(at timestamp: TimeInterval, allowUnattributedWhenRedacted: Bool) -> Bool {
-        Self.consumeAttribution(
-            at: timestamp,
-            targetPeripheral: targetPeripheral,
-            pendingIndications: &pendingIndications,
-            allowUnattributedWhenRedacted: allowUnattributedWhenRedacted
+        return .unattributed(
+            reason: "missing_dispatch_indication",
+            candidatePeripherals: [],
+            dispatchDeltaMilliseconds: nil
         )
     }
 
@@ -241,6 +403,7 @@ final class NewRemoteProbeBTLEServerReader: @unchecked Sendable {
         let (readSource, process) = resourceLock.withLock { state -> (DispatchSourceRead?, Process?) in
             let readSource = state.readSource
             let process = state.process
+            state.launchID = nil
             state.readSource = nil
             state.output = nil
             state.process = nil
@@ -255,6 +418,7 @@ final class NewRemoteProbeBTLEServerReader: @unchecked Sendable {
         queue: DispatchQueue
     ) {
         readSource?.cancel()
+        process?.terminationHandler = nil
         guard let process, process.isRunning else { return }
         let pid = process.processIdentifier
         process.terminate()

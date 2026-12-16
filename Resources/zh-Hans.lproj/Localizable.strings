@@ -1096,6 +1096,7 @@
 "application_integration.custom.notice.saved_coordinate" = "已保存「%@」的窗口位置回退配置。";
 "application_integration.custom.notice.open_failed" = "无法打开「%@」，请检查应用是否已安装。";
 "application_integration.custom.notice.timed_out" = "「%@」的输入框录制已超时取消，可随时重试。";
+"application_integration.custom.notice.save_failed" = "无法保存「%@」的自定义配置，请检查是否与已启用的内置应用集成冲突。";
 "application_integration.custom.delete_confirm.title" = "确认删除此自定义应用？";
 "application_integration.custom.delete_confirm.message" = "将移除「%@」及其已录制的输入框聚焦配置。";
 "application_integration.capture.waiting_app" = "正在等待切换到 %@…";
@@ -1255,7 +1256,7 @@
 "g9n9n.btle_log.action.open_device_management" = "打开设备管理";
 "g9n9n.btle_log.action.recheck" = "重新检测";
 "g9n9n.btle_log.hid_binding_missing" = "当前尚未关联到该遥控器的 HID 设备，请先点击下方按钮选择对应的遥控器 HID 设备后，再按 OK 测试。";
-"g9n9n.btle_log.privacy_note" = "隐私与范围：描述文件未签名，仅对 com.apple.bluetooth 子系统开启私有日志，以便恢复你已绑定 Google 遥控器（如 G9N9N / GY3LE）的丢弃按键；不会读取其他设备、不落盘、不上传，随时可在「设备管理」中移除或关闭上方开关。";
+"g9n9n.btle_log.privacy_note" = "隐私与范围：描述文件未签名，仅对 com.apple.bluetooth 子系统开启私有日志，以便恢复你已配置的 Google 遥控器（G9N9N 或 GY3LE）丢弃按键；不会读取其他设备、不归档系统蓝牙日志且不上传。若开启应用排障日志，本地应用日志会记录设备标识与原始按键报文；随时可在「设备管理」中移除或关闭上方开关。";
 "connection.device.button_integration" = "按键接入方式";
 "connection.g9n9n.integration.native_hid" = "标准系统 HID（原生）";
 "connection.g9n9n.integration.native_hid_with_gatt" = "标准系统 HID（原生）+ TV 键 GATT";
@@ -1453,10 +1454,8 @@
 "settings.general.tips.detect_new_remote.summary" = "在「关于 → 检测新遥控器」中按向导导出纯文本蓝牙与 HID 协议报告（不含音频与转写），提交至 GitHub Issue 即可帮助适配新设备。";
 
 // 权限拖拽授权浮窗
-"permission.drag_helper.drag" = "拖拽";
 "permission.drag_helper.hint.input_monitoring" = "将此卡片拖入「输入监控」列表";
 "permission.drag_helper.hint.accessibility" = "将此卡片拖入「辅助功能」列表";
-"permission.drag_helper.idle" = "可拖动添加";
 "permission.drag_helper.checking" = "正在检测权限…";
 "permission.drag_helper.waiting" = "请在列表中打开开关";
 "permission.drag_helper.added" = "已获得权限";
