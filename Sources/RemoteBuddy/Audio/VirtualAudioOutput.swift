@@ -104,9 +104,11 @@ final class VirtualAudioOutput: @unchecked Sendable {
     let playbackLock = NSLock()
     var pendingVoiceBufferCount = 0
     var pendingVoiceSampleCount = 0
+    var pendingStartupLeadSampleCount = 0
     var pendingPreRollSampleCount = 0
     var preRollSampleBudget = 0
     var playbackGeneration: UInt64 = 0
+    private var startup = VoicePlaybackStartup()
     var playbackCounters = VirtualAudioPlaybackCounters()
     var playbackCountersByDeliveryGeneration: [Int: VirtualAudioPlaybackCounters] = [:]
     var pendingByDeliveryGeneration: [Int: PendingDeliveryCounters] = [:]
@@ -574,6 +576,20 @@ final class VirtualAudioOutput: @unchecked Sendable {
         return buffer
     }
 
+    func makeSilenceBuffer(frameCount: Int) -> AVAudioPCMBuffer? {
+        guard frameCount > 0 else { return nil }
+        guard let buffer = RemoteBuddyCreatePCMBuffer(sourceFormat, AVAudioFrameCount(frameCount)),
+              let channels = buffer.floatChannelData
+        else { return nil }
+
+        let channelCount = Int(buffer.format.channelCount)
+        for channelIndex in 0..<channelCount {
+            channels[channelIndex].initialize(repeating: 0, count: frameCount)
+        }
+        buffer.frameLength = AVAudioFrameCount(frameCount)
+        return buffer
+    }
+
     @discardableResult
     func enqueue(samples: [Int16], deliveryGeneration: Int = 0, isPreRoll: Bool = false) -> Bool {
         guard !samples.isEmpty else {
@@ -610,8 +626,12 @@ final class VirtualAudioOutput: @unchecked Sendable {
             logRejectedWrite(reason: "queue_capacity")
             return false
         }
+        let lead = startup.leadSamples(
+            delivery: deliveryGeneration, playback: generation, pending: pendingVoiceSampleCount, incoming: sampleCount
+        )
         pendingVoiceBufferCount += buffers.count
         pendingVoiceSampleCount += sampleCount
+        pendingStartupLeadSampleCount += lead
         if isPreRoll {
             pendingPreRollSampleCount += sampleCount
             preRollSampleBudget = max(preRollSampleBudget, pendingPreRollSampleCount)
@@ -634,6 +654,21 @@ final class VirtualAudioOutput: @unchecked Sendable {
                 self.stopOnEngineQueue()
                 return
             }
+            // Keep the lead out of voice delivery counters. FIFO scheduling and
+            // dataPlayedBack on the following voice buffer cover it during drain.
+            if lead > 0 {
+                guard let silence = self.makeSilenceBuffer(frameCount: lead),
+                      AudioPlayerNodeSafety.schedule(player, buffer: silence, completion: { [weak self] _ in
+                          self?.scheduledStartupLeadDidFinish(sampleCount: lead, generation: generation)
+                      })
+                else {
+                    self.logger("AUDIO ERROR startup_schedule_failed")
+                    self.stopOnEngineQueue()
+                    self.notifyConfigurationChange()
+                    return
+                }
+                self.logger("AUDIO PLAYBACK startup delivery=\(deliveryGeneration) lead_samples=\(lead) source_rate=16000")
+            }
             for (chunk, buffer) in zip(chunks, buffers) {
                 let scheduled = AudioPlayerNodeSafety.schedule(player, buffer: buffer) { [weak self] _ in
                     self?.scheduledVoiceBufferDidFinish(sampleCount: chunk.count, generation: generation,
@@ -654,7 +689,7 @@ final class VirtualAudioOutput: @unchecked Sendable {
         playbackLock.lock()
         defer { playbackLock.unlock() }
         let sampleRate = sourceFormat.sampleRate > 0 ? sourceFormat.sampleRate : 16_000
-        return Double(pendingVoiceSampleCount) / sampleRate
+        return Double(pendingVoiceSampleCount + pendingStartupLeadSampleCount) / sampleRate
     }
 
     func stop() {
@@ -696,6 +731,7 @@ final class VirtualAudioOutput: @unchecked Sendable {
         recordPendingDeliveriesAsInterrupted()
         pendingVoiceBufferCount = 0
         pendingVoiceSampleCount = 0
+        pendingStartupLeadSampleCount = 0
         pendingPreRollSampleCount = 0
         preRollSampleBudget = 0
         playbackGeneration &+= 1

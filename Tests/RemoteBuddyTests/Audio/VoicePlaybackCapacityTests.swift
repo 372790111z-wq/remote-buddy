@@ -1,9 +1,26 @@
+import AVFoundation
 import Foundation
 import Testing
 @testable import RemoteBuddy
 
 @Suite("Voice playback capacity")
 struct VoicePlaybackCapacityTests {
+    @Test func startupCoversTwoLateBatchesWithoutReprimingMidSpeech() {
+        var startup = VoicePlaybackStartup()
+        let lead = startup.leadSamples(delivery: 1, playback: 0, pending: 0, incoming: 320)
+        #expect(lead == 640)
+        // A 20 ms first batch plus the lead bridges a second arrival at 55 ms.
+        #expect(lead + 320 >= 55 * 16)
+        #expect(startup.leadSamples(delivery: 1, playback: 0, pending: 0, incoming: 320) == 0)
+        #expect(startup.leadSamples(delivery: 1, playback: 1, pending: 0, incoming: 320) == 640)
+        #expect(startup.leadSamples(delivery: 2, playback: 1, pending: 320, incoming: 320) == 320)
+        #expect(startup.leadSamples(delivery: 3, playback: 1, pending: 0, incoming: 640) == 320)
+        #expect(startup.leadSamples(delivery: 4, playback: 1, pending: 0, incoming: 960) == 0)
+        // A pre-roll that already covers the lead must not re-prime on the first live batch.
+        #expect(startup.leadSamples(delivery: 4, playback: 1, pending: 0, incoming: 320) == 0)
+        #expect(startup.leadSamples(delivery: 5, playback: 1, pending: 0, incoming: 80_000) == 0)
+    }
+
     @Test func burstAndDriftCannotExceedHalfASecond() {
         #expect(VoicePlaybackQueueCapacity.admits(pending: 0, incoming: 8_000))
         #expect(!VoicePlaybackQueueCapacity.admits(pending: 8_000, incoming: 1))
@@ -111,5 +128,69 @@ struct VoicePlaybackCapacityTests {
         let exact = Array(repeating: Int16(7), count: BluetoothPendingAudioStart.startupBufferSampleCount)
         #expect(pending.appendPreservingOrder(exact) == (accepted: true, overflowSamples: 0))
         #expect(pending.appendPreservingOrder([1, 2, 3]) == (accepted: true, overflowSamples: 3))
+    }
+
+    @Test func makeSilenceBufferCreatesZeroedFloat32Buffer() {
+        let output = VirtualAudioOutput(logger: { _ in })
+        #expect(output.makeSilenceBuffer(frameCount: 0) == nil)
+        #expect(output.makeSilenceBuffer(frameCount: -1) == nil)
+
+        guard let buffer = output.makeSilenceBuffer(frameCount: 640) else {
+            Issue.record("Expected 640-frame silence buffer")
+            return
+        }
+        #expect(buffer.frameLength == 640)
+        guard let channel = buffer.floatChannelData?[0] else {
+            Issue.record("Missing Float32 channel data")
+            return
+        }
+        for index in 0..<640 {
+            #expect(channel[index] == 0)
+        }
+    }
+
+    @Test func pendingPlaybackDurationIncludesStartupLeadWithoutChangingVoiceCounters() {
+        let queue = DispatchQueue(label: "test.audio.output.startup-lead")
+        queue.suspend()
+        var output: VirtualAudioOutput? = VirtualAudioOutput(logger: { _ in }, engineQueue: queue)
+        defer {
+            output = nil
+            queue.resume()
+            queue.sync {}
+        }
+        guard let output else { return }
+
+        let device = AudioDeviceInfo(
+            id: 1,
+            uid: "buddy-mic-output",
+            name: "BuddyMic Output"
+        )
+        output.simulateReadyForTesting(device: device)
+
+        let accepted = output.enqueue(samples: Array(repeating: 100, count: 320), deliveryGeneration: 1)
+        #expect(accepted)
+        #expect(output.pendingPlaybackDuration == Double(320 + 640) / 16_000)
+
+        let snapshot = output.diagnosticSnapshot()
+        #expect(snapshot.pendingBuffers == 1)
+        #expect(snapshot.pendingSamples == 320)
+        #expect(snapshot.counters.scheduledSamples == 320)
+
+        output.scheduledStartupLeadDidFinish(sampleCount: 640, generation: output.playbackGeneration)
+        #expect(output.pendingPlaybackDuration == Double(320) / 16_000)
+
+        output.scheduledVoiceBufferDidFinish(
+            sampleCount: 320,
+            generation: output.playbackGeneration,
+            deliveryGeneration: 1
+        )
+        #expect(output.pendingPlaybackDuration == 0)
+
+        let secondAccepted = output.enqueue(samples: Array(repeating: 100, count: 320), deliveryGeneration: 2)
+        #expect(secondAccepted)
+        #expect(output.pendingPlaybackDuration == Double(320 + 640) / 16_000)
+
+        output.flushPlayer()
+        #expect(output.pendingPlaybackDuration == 0)
     }
 }
