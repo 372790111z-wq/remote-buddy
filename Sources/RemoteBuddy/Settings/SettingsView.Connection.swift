@@ -196,9 +196,12 @@ extension SettingsView {
                 .frame(width: 232)
                 Divider()
                 VStack(alignment: .leading, spacing: 12) {
-                    if connectionState == .connectionFailed &&
-                        model.runtimePermissionIssue == nil {
-                        connectionFailedNoticePanel(for: profile)
+                    if model.runtimePermissionIssue == nil {
+                        if connectionState == .waitingForWake {
+                            waitingForWakeNotice
+                        } else if connectionState == .connectionFailed {
+                            connectionFailedNoticePanel(for: profile)
+                        }
                     }
                     let descriptor = RemoteCatalog.descriptor(for: profile.model)
                     connectionAudioSettingsCard(
@@ -279,6 +282,30 @@ extension SettingsView {
         .padding(12)
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
+        .overlay {
+            RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .stroke(Color.secondary.opacity(0.14), lineWidth: 1)
+        }
+    }
+
+    private var waitingForWakeNotice: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Label {
+                Text(localization.text("connection.device.waiting_for_wake.title"))
+                    .font(.system(size: 13, weight: .semibold))
+            } icon: {
+                Image(systemName: "moon.zzz.fill")
+                    .foregroundStyle(.secondary)
+            }
+
+            Text(SettingsPageBehavior.waitingForWakeDetail(using: localization))
+                .font(.system(size: 12))
+                .foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(Color.secondary.opacity(0.07), in: RoundedRectangle(cornerRadius: 10, style: .continuous))
         .overlay {
             RoundedRectangle(cornerRadius: 10, style: .continuous)
                 .stroke(Color.secondary.opacity(0.14), lineWidth: 1)
