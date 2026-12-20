@@ -247,6 +247,13 @@ fingerprint and a matching system name. Ambiguous or missing metadata leaves a
 manual Associate button device picker in the connection step; it never opens all
 keyboards to learn IDs. Normal connection and button validation remain required.
 
+When Xiaomi HID devices appear before BLE, both matching and unidentified
+HID-only profiles count toward the same candidate set. Only a unique candidate
+can be linked automatically. With several candidates, the picker shows a short
+fingerprint for each and can combine an untouched HID-only profile with the
+selected BLE profile. It cannot take a fingerprint from a paired device or
+discard a customized HID profile.
+
 Nonstandard VID/PID pairs are saved with the selected profile and used for future
 HID matching. Standard pairs only bind the fingerprint, without another whitelist
 entry. Removing or replacing a profile removes its old whitelist entry. Xiaomi
@@ -274,6 +281,8 @@ navigation directions; Continue is enabled only when both driver and output are
 ready. Installation/restart recovery remains available on failure.
 
 ### 运行稳定性与常用语插入
+
+常用语库最多保存 500 条。升级时优先保留已有条目、顺序和按键绑定，按资源文件顺序补入剩余容量能容纳的新增内置常用语。未补入的条目不会获得默认按键绑定。仅在原始存档解码或校验失败时才将它备份为 `.corrupt` 并恢复内置库。
 
 常用语在普通原生空选区文本框中使用 `AXSelectedText`。终端、Web/Electron 及不支持直接写入的安全可编辑目标改用剪贴板粘贴；不读取目标文本。事务的校验回调和写入通过 main queue 串行执行，原剪贴板在独立后台进程（`ClipboardSnapshotService`）中读取，2 秒超时后不执行写入；迟到的快照也不能重新发起粘贴。目标 AX 验证在后台 queryQueue 完成，并在写入剪贴板前、发送 Cmd+V 前复核焦点和安全状态。剪贴板所有 item/type 的数据最多暂存 32 MiB；不可读、拒绝访问或超出上限时不替换原内容。发送粘贴后不再通过 750ms 定时器自动覆盖回原剪贴板，而是将短语保留在剪贴板中，并保留快照供用户在界面中手动点击“恢复原剪贴板”（恢复前核对 changeCount，检测到新的 copy 时不覆盖新内容）。系统不提供跨进程原子粘贴/恢复和目标消费确认，卡顿应用可能错过短语；也不承诺剪贴板管理器不会观察到临时内容。模糊的 AX IPC 失败不会自动重试为粘贴，避免重复插入。安全输入、敏感字段和无法验证的非终端目标不会发送粘贴。
 
