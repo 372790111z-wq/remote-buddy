@@ -334,6 +334,196 @@ extension AppSettings {
         customApplicationProfiles[index] = profile
     }
 
+    private static func clearingCustomApplicationProfileID(
+        _ id: UUID,
+        in secondary: [RemoteButton: [ButtonTrigger: ConfiguredButtonAction]]
+    ) -> (updated: [RemoteButton: [ButtonTrigger: ConfiguredButtonAction]], changed: Bool) {
+        var updated = secondary
+        var changed = false
+        for (button, var triggers) in updated {
+            var buttonChanged = false
+            for (trigger, var binding) in triggers where binding.applicationProfileID == id {
+                binding.applicationProfileID = nil
+                triggers[trigger] = binding
+                buttonChanged = true
+            }
+            if buttonChanged {
+                updated[button] = triggers
+                changed = true
+            }
+        }
+        return (updated, changed)
+    }
+
+    private static func clearingCustomApplicationProfileID(
+        _ id: UUID,
+        in profiles: [String: ApplicationButtonProfile]
+    ) -> (updated: [String: ApplicationButtonProfile], changed: Bool) {
+        var updated = profiles
+        var changed = false
+        for (bundleID, var appProfile) in updated {
+            var profileChanged = false
+            for (buttonKey, var triggers) in appProfile.buttons {
+                var buttonChanged = false
+                for (triggerKey, var binding) in triggers where binding.applicationProfileID == id {
+                    binding.applicationProfileID = nil
+                    triggers[triggerKey] = binding
+                    buttonChanged = true
+                }
+                if buttonChanged {
+                    appProfile.buttons[buttonKey] = triggers
+                    profileChanged = true
+                }
+            }
+            if profileChanged {
+                updated[bundleID] = appProfile
+                changed = true
+            }
+        }
+        return (updated, changed)
+    }
+
+    private static func countCustomApplicationProfileReferences(
+        id: UUID,
+        singleClickBindings: [RemoteButton: ButtonAction],
+        singleClickAppIDs: [RemoteButton: UUID],
+        secondary: [RemoteButton: [ButtonTrigger: ConfiguredButtonAction]],
+        appProfiles: [String: ApplicationButtonProfile]
+    ) -> Int {
+        var count = 0
+        for (button, appID) in singleClickAppIDs
+            where appID == id && singleClickBindings[button] == .openCustomApplication {
+            count += 1
+        }
+        for triggers in secondary.values {
+            for binding in triggers.values
+                where binding.action == .openCustomApplication && binding.applicationProfileID == id {
+                count += 1
+            }
+        }
+        for appProfile in appProfiles.values {
+            for triggers in appProfile.buttons.values {
+                for binding in triggers.values
+                    where binding.action == .openCustomApplication && binding.applicationProfileID == id {
+                    count += 1
+                }
+            }
+        }
+        return count
+    }
+
+    /// Counts active button mappings (across all triggers, per-app overrides, and remotes)
+    /// that currently reference `id` via `.openCustomApplication`.
+    func customApplicationProfileReferenceCount(id: UUID) -> Int {
+        var total = Self.countCustomApplicationProfileReferences(
+            id: id,
+            singleClickBindings: buttonBindings,
+            singleClickAppIDs: buttonApplicationProfileIDs,
+            secondary: secondaryButtonBindings,
+            appProfiles: applicationButtonProfiles
+        )
+        for profile in remoteDeviceProfiles where profile.id != selectedRemoteProfileID {
+            let mappings = profile.mappings
+            total += Self.countCustomApplicationProfileReferences(
+                id: id,
+                singleClickBindings: Self.defaultMappings(for: profile.model)
+                    .parsedButtonBindings
+                    .merging(mappings.parsedButtonBindings) { _, saved in saved },
+                singleClickAppIDs: mappings.parsedButtonApplicationProfileIDs,
+                secondary: mappings.parsedSecondaryButtonBindings,
+                appProfiles: mappings.parsedApplicationButtonProfiles
+            )
+        }
+        return total
+    }
+
+    @discardableResult
+    func removeCustomApplicationProfile(id: UUID) -> Bool {
+        guard customApplicationProfiles.contains(where: { $0.id == id }) else {
+            return false
+        }
+        customApplicationProfiles.removeAll { $0.id == id }
+
+        withMappingEdit {
+            var selectedChanged = false
+
+            let clearedSingleClick = buttonApplicationProfileIDs.filter { $0.value != id }
+            if clearedSingleClick.count != buttonApplicationProfileIDs.count {
+                buttonApplicationProfileIDs = clearedSingleClick
+                selectedChanged = true
+            }
+
+            let secondaryResult = Self.clearingCustomApplicationProfileID(id, in: secondaryButtonBindings)
+            if secondaryResult.changed {
+                secondaryButtonBindings = secondaryResult.updated
+                selectedChanged = true
+            }
+
+            let appProfilesResult = Self.clearingCustomApplicationProfileID(id, in: applicationButtonProfiles)
+            if appProfilesResult.changed {
+                applicationButtonProfiles = appProfilesResult.updated
+                selectedChanged = true
+            }
+
+            if selectedChanged {
+                pruneAllMatchingApplicationOverrides(for: selectedRemoteProfileID)
+            }
+
+            var changedNonSelectedProfileIDs: [UUID] = []
+            for index in remoteDeviceProfiles.indices {
+                if remoteDeviceProfiles[index].id == selectedRemoteProfileID {
+                    continue
+                }
+                let mappings = remoteDeviceProfiles[index].mappings
+                var parsedAppIDs = mappings.parsedButtonApplicationProfileIDs
+                var remoteChanged = false
+
+                let filteredAppIDs = parsedAppIDs.filter { $0.value != id }
+                if filteredAppIDs.count != parsedAppIDs.count {
+                    parsedAppIDs = filteredAppIDs
+                    remoteChanged = true
+                }
+
+                let remoteSecondary = Self.clearingCustomApplicationProfileID(
+                    id,
+                    in: mappings.parsedSecondaryButtonBindings
+                )
+                if remoteSecondary.changed {
+                    remoteChanged = true
+                }
+
+                let remoteAppProfiles = Self.clearingCustomApplicationProfileID(
+                    id,
+                    in: mappings.parsedApplicationButtonProfiles
+                )
+                if remoteAppProfiles.changed {
+                    remoteChanged = true
+                }
+
+                if remoteChanged {
+                    remoteDeviceProfiles[index].mappings = RemoteDeviceMappings(
+                        buttonBindings: mappings.parsedButtonBindings,
+                        buttonShortcuts: mappings.parsedButtonShortcuts,
+                        buttonShortcutDeliveryModes: mappings.parsedButtonShortcutDeliveryModes,
+                        buttonApplicationProfileIDs: parsedAppIDs,
+                        buttonURLs: mappings.parsedButtonURLs,
+                        buttonPhraseTexts: mappings.parsedButtonPhraseTexts,
+                        secondaryButtonBindings: remoteSecondary.updated,
+                        applicationButtonProfiles: remoteAppProfiles.updated
+                    )
+                    changedNonSelectedProfileIDs.append(remoteDeviceProfiles[index].id)
+                }
+            }
+
+            for profileID in changedNonSelectedProfileIDs {
+                pruneAllMatchingApplicationOverrides(for: profileID)
+            }
+        }
+
+        AppLogger.shared.write("SETTINGS CUSTOM_APP removed id=\(id.uuidString)")
+        return true
+    }
+
     /// The remote's own base mapping, as edited on the mapping page without application overrides.
     func configuredBaseAction(
         for button: RemoteButton,
