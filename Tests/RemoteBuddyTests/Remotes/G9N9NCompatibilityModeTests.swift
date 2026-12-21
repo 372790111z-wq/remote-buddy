@@ -919,6 +919,343 @@ struct G9N9NCompatibilityModeTests {
         #expect(actions == [.arrowUp])
     }
 
+    @Test func bleOnlyBTLEServerLogDecodesIndexedReport1WithoutIOHIDDescriptor() throws {
+        let defaults = EphemeralUserDefaults()
+
+        let settings = AppSettings(defaults: defaults)
+        let googleID = settings.registerBluetoothRemote(identifier: UUID(), model: .chromecastVoiceRemote)
+        settings.selectRemoteProfile(googleID)
+        settings.setHIDInputMode(.bluetoothLogRecovery, for: googleID)
+        settings.completeOnboarding()
+        settings.frontmostApplicationBundleIdentifier = { nil }
+        settings.setBaseBinding(
+            ConfiguredButtonAction(action: .space, shortcut: nil),
+            for: .ok,
+            trigger: .singleClick,
+            profileID: googleID
+        )
+
+        var actions: [(RemoteButton, ButtonAction)] = []
+        var observed: [Set<RemoteButton>] = []
+        var active = Set<RemoteButton>()
+        let monitor = HIDRemoteMonitor(
+            settings: settings,
+            enabledFamilies: .allSupported,
+            profileID: googleID,
+            targetFingerprint: nil,
+            runtimePermissions: { true },
+            nativeSuppressionAvailable: { true },
+            actionPerformer: { button, _, configured in
+                actions.append((button, configured.action))
+                return true
+            },
+            diagnosticLogger: { _ in }
+        )
+        monitor.onButtonPressed = { id, fingerprint, _ in
+            #expect(fingerprint == nil)
+            guard let id else { return nil }
+            return (id, true)
+        }
+        monitor.onObservedButtonReport = { _, buttons in
+            observed.append(buttons)
+        }
+        monitor.onActiveButtons = { _, buttons in
+            active = buttons
+        }
+        defer { monitor.stop() }
+
+        // 2-byte Report ID 1 (G9N9N A0 / FW 26.7): OK press (07 00) and release (00 00).
+        // OK has a default long-press binding, so singleClick fires on release.
+        monitor.handleBluetoothOnlyBTLEServerLogReport(
+            reportID: 1,
+            data: Data([0x07, 0x00]),
+            model: .chromecastVoiceRemote
+        )
+        #expect(active == [.ok])
+        #expect(observed.last == [.ok])
+        #expect(actions.isEmpty)
+
+        monitor.handleBluetoothOnlyBTLEServerLogReport(
+            reportID: 1,
+            data: Data([0x00, 0x00]),
+            model: .chromecastVoiceRemote
+        )
+        #expect(active.isEmpty)
+        #expect(actions.count == 1)
+        #expect(actions.last?.0 == .ok && actions.last?.1 == .space)
+
+        // 2-byte Report ID 1 D-pad Up (03 00) and release (00 00).
+        monitor.handleBluetoothOnlyBTLEServerLogReport(
+            reportID: 1,
+            data: Data([0x03, 0x00]),
+            model: .chromecastVoiceRemote
+        )
+        #expect(active == [.up])
+        #expect(observed.last == [.up])
+        #expect(actions.count == 2)
+        #expect(actions.last?.0 == .up && actions.last?.1 == .arrowUp)
+        monitor.handleBluetoothOnlyBTLEServerLogReport(
+            reportID: 1,
+            data: Data([0x00, 0x00]),
+            model: .chromecastVoiceRemote
+        )
+        #expect(active.isEmpty)
+
+        // 1-byte shortened Report ID 1 also decodes cleanly.
+        monitor.handleBluetoothOnlyBTLEServerLogReport(
+            reportID: 1,
+            data: Data([0x07]),
+            model: .chromecastVoiceRemote
+        )
+        #expect(active == [.ok])
+        monitor.handleBluetoothOnlyBTLEServerLogReport(
+            reportID: 1,
+            data: Data([0x00]),
+            model: .chromecastVoiceRemote
+        )
+        #expect(active.isEmpty)
+        #expect(actions.count == 3)
+        #expect(actions.last?.0 == .ok && actions.last?.1 == .space)
+
+        // Out-of-range index on Report ID 1 while a key is held is rejected (.invalid),
+        // keeping the held button active rather than synthesizing a release or singleClick.
+        let actionCountBeforeInvalid = actions.count
+        monitor.handleBluetoothOnlyBTLEServerLogReport(
+            reportID: 1,
+            data: Data([0x07, 0x00]),
+            model: .chromecastVoiceRemote
+        )
+        #expect(active == [.ok])
+        #expect(actions.count == actionCountBeforeInvalid)
+
+        monitor.handleBluetoothOnlyBTLEServerLogReport(
+            reportID: 1,
+            data: Data([0xFF, 0x00]),
+            model: .chromecastVoiceRemote
+        )
+        #expect(active == [.ok])
+        #expect(actions.count == actionCountBeforeInvalid)
+
+        monitor.handleBluetoothOnlyBTLEServerLogReport(
+            reportID: 1,
+            data: Data([0x00, 0x00]),
+            model: .chromecastVoiceRemote
+        )
+        #expect(active.isEmpty)
+        #expect(actions.count == actionCountBeforeInvalid + 1)
+        #expect(actions.last?.0 == .ok && actions.last?.1 == .space)
+
+        // Non-btle_log (.iohid) without descriptor still rejects Report ID 1.
+        let actionCountBeforeIOHID = actions.count
+        monitor.handleSimulatedGoogleReport(
+            reportID: 1,
+            data: Data([0x07, 0x00]),
+            descriptor: nil,
+            source: "device",
+            origin: .iohid,
+            model: .chromecastVoiceRemote
+        )
+        #expect(active.isEmpty)
+        #expect(actions.count == actionCountBeforeIOHID)
+    }
+
+    @Test func bleOnlyBTLEServerLogRejectsReport1WithoutDescriptorForGY3LEAndUnknownModel() throws {
+        let adapter = GoogleATVVHIDAdapter()
+        // GY3LE uses a different indexed Consumer table (06=OK, 07=Mute, 0E=Star) and must never
+        // borrow G9N9N's indexed layout when no IOHID descriptor is present.
+        for payload in [Data([0x06, 0x00]), Data([0x07, 0x00]), Data([0x0E, 0x00]), Data([0x00, 0x00])] {
+            let gy3leResult = adapter.decodeReport(
+                reportID: 1,
+                data: payload,
+                descriptor: nil,
+                origin: .btleServerLog,
+                source: "btle_log",
+                model: .googleStreamerVoiceRemote,
+                googleIndexedReportsIncludeID: false,
+                now: 0
+            )
+            if case .invalid = gy3leResult {
+                // Expected.
+            } else {
+                Issue.record("Expected .invalid for GY3LE without descriptor on payload \(payload.map { String(format: "%02X", $0) }.joined(separator: " "))")
+            }
+
+            let unknownModelResult = adapter.decodeReport(
+                reportID: 1,
+                data: payload,
+                descriptor: nil,
+                origin: .btleServerLog,
+                source: "btle_log",
+                model: nil,
+                googleIndexedReportsIncludeID: false,
+                now: 0
+            )
+            if case .invalid = unknownModelResult {
+                // Expected.
+            } else {
+                Issue.record("Expected .invalid for nil model without descriptor on payload \(payload.map { String(format: "%02X", $0) }.joined(separator: " "))")
+            }
+        }
+
+        // End-to-end monitor check: GY3LE BLE-only log Report ID 1 triggers no active state or action.
+        let defaults = EphemeralUserDefaults()
+        let settings = AppSettings(defaults: defaults)
+        let gy3leID = settings.registerBluetoothRemote(identifier: UUID(), model: .googleStreamerVoiceRemote)
+        settings.selectRemoteProfile(gy3leID)
+        settings.setHIDInputMode(.bluetoothLogRecovery, for: gy3leID)
+        settings.completeOnboarding()
+        settings.frontmostApplicationBundleIdentifier = { nil }
+
+        var actions: [RemoteButton] = []
+        var active = Set<RemoteButton>()
+        let monitor = HIDRemoteMonitor(
+            settings: settings,
+            enabledFamilies: .allSupported,
+            profileID: gy3leID,
+            targetFingerprint: nil,
+            runtimePermissions: { true },
+            nativeSuppressionAvailable: { true },
+            actionPerformer: { button, _, _ in
+                actions.append(button)
+                return true
+            },
+            diagnosticLogger: { _ in }
+        )
+        monitor.onButtonPressed = { id, _, _ in id.map { ($0, true) } }
+        monitor.onActiveButtons = { _, buttons in active = buttons }
+        defer { monitor.stop() }
+
+        for payload in [Data([0x06, 0x00]), Data([0x07, 0x00]), Data([0x0E, 0x00])] {
+            monitor.handleBluetoothOnlyBTLEServerLogReport(
+                reportID: 1,
+                data: payload,
+                model: .googleStreamerVoiceRemote
+            )
+        }
+        #expect(active.isEmpty)
+        #expect(actions.isEmpty)
+    }
+
+    @Test func bleOnlyBTLEServerLogCompletesOnboardingStep3SingleKeyProofWithoutIOHIDDescriptor() async throws {
+        let defaults = EphemeralUserDefaults()
+
+        let settings = AppSettings(defaults: defaults)
+        let googleBLE = UUID()
+        let googleID = settings.registerBluetoothRemote(identifier: googleBLE, model: .chromecastVoiceRemote)
+        settings.selectRemoteProfile(googleID)
+        settings.setOnboardingControlSource(.chromecastRemote)
+        settings.onboardingStep = .remote
+        settings.onboardingPurpose = .initialSetup
+
+        #expect(!settings.isOnboardingComplete)
+        #expect(settings.hidInputMode(for: googleID) == .full)
+        #expect(settings.remoteDeviceProfiles.first(where: { $0.id == googleID })?.hidFingerprint == nil)
+
+        let mapper = RemoteHIDKeyMapper(serviceProvider: { [] }, recoveryDefaults: defaults)
+        let model = BridgeAppModel(
+            settings: settings,
+            initialAudioDevices: [],
+            voiceFunctionMapper: mapper,
+            permissionSnapshotProvider: {
+                HIDPermissionSnapshot(inputMonitoringGranted: true, accessibilityGranted: true)
+            }
+        )
+        let mockLogInputPipe = Pipe()
+        let mockProcessLaunched = OSAllocatedUnfairLock(initialState: false)
+        model.bluetoothLoggingProfileStatusProvider = { .installed }
+        model.btleServerReportLogSourceFactory = { peripherals, diagnosticLogger, onReport, onRedactedReport in
+            BTLEServerReportLogSource(
+                peripherals: peripherals,
+                diagnosticLogger: diagnosticLogger,
+                onReport: onReport,
+                onRedactedReport: onRedactedReport,
+                makeProcess: {
+                    mockProcessLaunched.withLock { $0 = true }
+                    let process = Process()
+                    process.executableURL = URL(fileURLWithPath: "/bin/cat")
+                    process.standardInput = mockLogInputPipe
+                    return process
+                }
+            )
+        }
+        model.isConnected = true
+        model.connectedRemoteProfileIDs = [googleID]
+        model.started = true
+        defer {
+            model.setG9N9NBluetoothLogRecoveryEnabled(false)
+            model.stop()
+            try? mockLogInputPipe.fileHandleForWriting.close()
+        }
+
+        let probe = OnboardingInteractionProbe(openURL: { _ in })
+        let view = OnboardingView(
+            model: model,
+            allowsHardwareMonitoring: false,
+            interactionProbe: probe,
+            permissionOverrides: .allGranted
+        )
+        .environmentObject(LocalizationStore(settings: settings))
+        let controller = NSHostingController(rootView: view)
+        let window = NSWindow(
+            contentRect: NSRect(x: 0, y: 0, width: 1100, height: 850),
+            styleMask: [.titled],
+            backing: .buffered,
+            defer: false
+        )
+        window.isReleasedWhenClosed = false
+        window.contentViewController = controller
+        defer { window.close() }
+        window.contentView?.layoutSubtreeIfNeeded()
+        try await waitForTestCondition("onboarding registers Continue action") { probe.actions["continue"] != nil }
+
+        // Enable Bluetooth log recovery during Step 3 while no IOHID device is bound.
+        model.setG9N9NBluetoothLogRecoveryEnabled(true)
+        await model.bluetoothLoggingProfileRefreshTask?.value
+        #expect(model.bluetoothLoggingProfileStatus == .installed)
+        #expect(model.btleServerReportLogSource != nil)
+        try await waitForTestCondition("mock BTLE log process launched") {
+            mockProcessLaunched.withLock { $0 }
+        }
+        #expect(model.btleLogMonitors[googleID] != nil)
+        // Use the production makeHIDMonitor wiring with simulated runtime permissions for headless CI.
+        model.btleLogMonitors[googleID]?.stop()
+        model.btleLogMonitors[googleID] = model.makeHIDMonitor(
+            profileID: googleID,
+            targetFingerprint: nil,
+            runtimePermissions: { true }
+        )
+        let generation = model.btleServerReportLogGeneration
+
+        // Step 3 Continue remains blocked before any normal button is observed.
+        probe.invoke("continue")
+        #expect(settings.onboardingStep == .remote)
+
+        // Dispatch attributed 2-byte Report ID 1 OK press (07 00) and release (00 00) through BridgeAppModel.
+        model.handleAttributedBTLEServerReport(
+            .init(peripheral: googleBLE, reportID: 1, data: Data([0x07, 0x00])),
+            sourceGeneration: generation
+        )
+        model.handleAttributedBTLEServerReport(
+            .init(peripheral: googleBLE, reportID: 1, data: Data([0x00, 0x00])),
+            sourceGeneration: generation
+        )
+
+        let expectedObservation = RemoteButtonObservation(
+            profileID: googleID,
+            buttons: [.ok],
+            origin: .btleServerLog
+        )
+        #expect(model.remoteInput.lastObservedRemoteButtonReport == expectedObservation)
+        #expect(settings.hidInputMode(for: googleID) == .bluetoothLogRecovery)
+
+        try await waitForTestCondition("onboarding handles BLE-only Report ID 1 single-key proof") {
+            probe.lastHandledRemoteReport == expectedObservation
+        }
+
+        probe.invoke("continue")
+        #expect(settings.onboardingStep == .controls)
+    }
+
     @Test func remoteButtonObservationComparesOrigin() {
         let profileID = UUID()
         let iohid = RemoteButtonObservation(profileID: profileID, buttons: [.up], origin: .iohid)
