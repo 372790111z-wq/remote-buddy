@@ -35,13 +35,38 @@ extension BluetoothRemoteBridge {
         microphoneOpened = true
         hostMicrophoneOpenSentAt = nowUptime()
         hostMicrophoneOpenUsedCaptureMode = useCaptureMode
-        if useCaptureMode {
+        if candidateFamily == .g10sProBT {
+            scheduleG10MicrophoneOpenTimeout(generation: generation)
+        } else if useCaptureMode {
             cancelMicrophoneOpenFallback()
         } else {
             scheduleCaptureModeMicrophoneOpenFallback()
         }
         AppLogger.shared.write("ATVV MIC_OPEN host_request mode=\(useCaptureMode ? "capture" : "playback")")
         return true
+    }
+
+    // A successful BLE write does not guarantee that the remote started its microphone.
+    private func scheduleG10MicrophoneOpenTimeout(generation: UInt64) {
+        cancelMicrophoneOpenFallback()
+        let sentAt = hostMicrophoneOpenSentAt
+        microphoneOpenFallback = scheduleMicrophoneClose(ATVVProtocol.hostOpenAnswerWindow) { [weak self] in
+            guard let self, self.currentGeneration() == generation,
+                  self.hostMicrophoneOpenSentAt == sentAt else { return }
+            self.expireG10MicrophoneOpenIfNeeded()
+        }
+    }
+
+    private func expireG10MicrophoneOpenIfNeeded() {
+        guard candidateFamily == .g10sProBT, microphoneOpened, !streaming, !microphoneClosePending,
+              let sentAt = hostMicrophoneOpenSentAt,
+              nowUptime() >= sentAt + ATVVProtocol.hostOpenAnswerWindow else { return }
+        // Close the host request, not the previous physical session. The normal close path
+        // suppresses late audio and retries failed writes.
+        sessionID = ATVVProtocol.hostOpenedStreamID
+        _ = requestMicrophoneClose()
+        clearHostMicrophoneOpenRequest()
+        AppLogger.shared.write("ATVV MIC_OPEN timeout reason=g10_no_audio")
     }
 
     /// Resends `MIC_OPEN` in Capture mode when the Playback-mode request got no `AUDIO_START`.
@@ -292,6 +317,8 @@ extension BluetoothRemoteBridge {
         cancelAudioStallWatchdog()
         cancelMicrophoneCloseWatchdog()
         cancelStreamStopWatchdog()
+        cancelG10VoiceSearchFallback()
+        g10UnpairedVoiceSignalAt = nil
         microphoneKeepalive?.cancel()
         microphoneKeepalive = nil
         microphoneKeepaliveCount = 0
@@ -310,6 +337,8 @@ extension BluetoothRemoteBridge {
         cancelAudioStallWatchdog()
         cancelMicrophoneCloseWatchdog()
         cancelStreamStopWatchdog()
+        cancelG10VoiceSearchFallback()
+        g10UnpairedVoiceSignalAt = nil
         microphoneClosePending = false
         microphoneCloseSessionID = nil
         microphoneKeepalive?.cancel()
@@ -518,6 +547,10 @@ extension BluetoothRemoteBridge {
                 rejectUnsupportedAudio(LocalizedMessage("google.remote.unsupported_protocol"))
                 return
             }
+            if candidateFamily == .g10sProBT && !g10Readiness.acceptCapabilities(parsed) {
+                rejectUnsupportedAudio(LocalizedMessage("connection.error.unsupported_16khz_codec"))
+                return
+            }
             if candidateFamily == .t1Remote && !t1Readiness.acceptCapabilities(parsed) {
                 rejectUnsupportedAudio(LocalizedMessage("connection.error.unsupported_16khz_codec"))
                 return
@@ -538,9 +571,11 @@ extension BluetoothRemoteBridge {
             finishInitializationIfReady(generation: generation)
         case 0x08:
             guard lifecycle.acceptsProtocolData(generation: generation) else { return }
+            recordG10VoiceSignal()
             let toggleStopRequested = delegate?.bluetoothBridgeShouldCloseStreamingOnRemoteOpenRequest(self) ?? false
+            let isToggleFamily = candidateFamily == .t1Remote || candidateFamily == .g10sProBT
             if ATVVSessionGate.shouldCloseStreamingOnRemoteOpenRequest(
-                isT1Candidate: candidateFamily == .t1Remote,
+                isT1Candidate: isToggleFamily,
                 isStreaming: streaming,
                 allowsToggleStop: toggleStopRequested
             ) {
@@ -553,7 +588,9 @@ extension BluetoothRemoteBridge {
                     delegate?.bluetoothBridgeDidRequestStopToggleVoice(self)
                 }
                 if requestMicrophoneClose() {
-                    let reason = candidateFamily == .t1Remote ? "t1_second_press" : "toggle_second_press"
+                    let reason = candidateFamily == .g10sProBT
+                        ? "g10_second_press"
+                        : (candidateFamily == .t1Remote ? "t1_second_press" : "toggle_second_press")
                     AppLogger.shared.write("ATVV MIC_CLOSE requested reason=\(reason)")
                 } else {
                     AppLogger.shared.write("ATVV MIC_OPEN toggle_close_already_pending")
@@ -605,6 +642,9 @@ extension BluetoothRemoteBridge {
             let incomingInteraction: UInt8? = bytes.count >= 2 ? bytes[1] : nil
             let explicitSessionID: UInt8? = bytes.count >= 4 ? bytes[3] : nil
             let receivedSessionID = explicitSessionID ?? sessionID
+            // G10S may answer a host open with interaction 0x03 and its own session ID.
+            // Remember the pending press before clearing it, independently of session addressing.
+            let pendingHostOpen = !streaming && hostMicrophoneOpenSentAt != nil
             let answersHostOpen = isAnswerToHostMicrophoneOpen(interaction: incomingInteraction)
             if answersHostOpen {
                 if hostMicrophoneOpenUsedCaptureMode, !prefersCaptureModeMicrophoneOpen {
@@ -631,6 +671,23 @@ extension BluetoothRemoteBridge {
                 return
             }
             cancelledMicrophoneOpenAt = nil
+            // Initial audio can precede its own AUDIO_START notification.
+            let confirmsImplicitStart = candidateFamily == .g10sProBT && streaming &&
+                activeStreamSessionID == nil && lastVoiceStartAt.map {
+                    nowUptime() - $0 <= Self.g10VoiceSignalWindow
+                } == true
+            if !confirmsImplicitStart { recordG10VoiceSignal(respondingToHostOpen: pendingHostOpen) }
+            if candidateFamily == .g10sProBT, streaming, !answersHostOpen, !confirmsImplicitStart {
+                sessionID = receivedSessionID
+                hostOpenedStream = false
+                if let explicitSessionID { activeStreamSessionID = explicitSessionID }
+                let didClose = requestMicrophoneClose()
+                AppLogger.shared.write(
+                    "ATVV MIC_CLOSE requested reason=g10_second_press " +
+                        "session=\(receivedSessionID) written=\(didClose)"
+                )
+                return
+            }
             if delegate?.bluetoothBridgeShouldStopToggleVoiceOnRemoteAudioStart(
                 self,
                 interaction: answersHostOpen ? 0x00 : incomingInteraction,
@@ -728,9 +785,11 @@ extension BluetoothRemoteBridge {
             }
             handleRemoteStreamStop(reason: .remoteMicrophoneRefused)
             state = .failed(
-                candidateFamily == .t1Remote
-                    ? LocalizedMessage("t1.remote.microphone_refused")
-                    : LocalizedMessage("google.remote.microphone_refused")
+                candidateFamily == .g10sProBT
+                    ? LocalizedMessage("g10s.remote.microphone_refused")
+                    : candidateFamily == .t1Remote
+                        ? LocalizedMessage("t1.remote.microphone_refused")
+                        : LocalizedMessage("google.remote.microphone_refused")
             )
             scheduleReconnect(bypassCachedTarget: true)
         case 0x0A:
@@ -762,10 +821,15 @@ extension BluetoothRemoteBridge {
             googleReady: googleReadiness.isReady,
             isT1Candidate: candidateFamily == .t1Remote,
             t1Ready: t1Readiness.isReady,
+            isG10SCandidate: candidateFamily == .g10sProBT,
+            g10sReady: g10Readiness.isReady,
             modelFormatResolved: modelFormatResolved
         ),
         lifecycle == .awaitingCapabilities(generation), let peripheral else { return }
-        if candidateFamily == .t1Remote && t1Readiness.isReady && identifiedModel == nil {
+        if candidateFamily == .g10sProBT && g10Readiness.isReady && identifiedModel == nil {
+            identifiedModel = .g10sProBT
+            delegate?.bluetoothBridge(self, didIdentifyRemoteModel: .g10sProBT)
+        } else if candidateFamily == .t1Remote && t1Readiness.isReady && identifiedModel == nil {
             identifiedModel = .t1Remote
             delegate?.bluetoothBridge(self, didIdentifyRemoteModel: .t1Remote)
         }
@@ -780,6 +844,7 @@ extension BluetoothRemoteBridge {
         let fallbackName = switch candidateFamily {
         case .googleATVV: identifiedModel == .googleStreamerVoiceRemote ? "GY3LE" : "G9N9N"
         case .t1Remote: "T1-Remote"
+        case .g10sProBT: "G10_REMOTE"
         case .xiaomi: "MI RC"
         }
         state = .ready(peripheral.name ?? fallbackName)
@@ -875,6 +940,7 @@ extension BluetoothRemoteBridge {
             sampleRate: capabilities.sampleRate,
             frameFormat: capabilities.frameFormat,
             gainDB: gain,
+            removeDC: candidateFamily == .g10sProBT,
             onDecoded: { [weak self] samples in
                 guard let self else { return }
                 self.delegate?.bluetoothBridge(self, didDecode: samples)
@@ -889,6 +955,7 @@ extension BluetoothRemoteBridge {
     }
 
     func handleRemoteStreamStop(reason: BluetoothVoiceStopReason) {
+        cancelG10VoiceSearchFallback()
         recordStreamStop(reason: reason)
         clearHostMicrophoneOpenRequest()
         hostOpenedStream = false
@@ -924,7 +991,9 @@ extension BluetoothRemoteBridge {
         cancelledMicrophoneOpenAt = nil
         if !streaming {
             let receivedAt = nowUptime()
-            let cooldown = ATVVSessionGate.audioAfterStopCooldown(isT1Candidate: candidateFamily == .t1Remote)
+            let cooldown = ATVVSessionGate.audioAfterStopCooldown(
+                isT1Candidate: candidateFamily == .t1Remote || candidateFamily == .g10sProBT
+            )
             if let lastStopAt, ATVVSessionGate.shouldIgnoreAudioAfterStop(
                 stoppedAt: lastStopAt,
                 now: receivedAt,
@@ -940,6 +1009,7 @@ extension BluetoothRemoteBridge {
                 )
                 return
             }
+            recordG10VoiceSignal(respondingToHostOpen: hostMicrophoneOpenSentAt != nil)
             startStreaming(initiatedByPhysicalPress: microphoneOpened || capabilities.interaction == 0x03)
             AppLogger.shared.write("ATVV STREAM implicit_audio_race")
         }
@@ -951,7 +1021,8 @@ extension BluetoothRemoteBridge {
             frameSize: capabilities.frameSize,
             sampleRate: capabilities.sampleRate,
             frameFormat: capabilities.frameFormat,
-            gainDB: settings.gainDB(forBluetoothIdentifier: deviceIdentifier)
+            gainDB: settings.gainDB(forBluetoothIdentifier: deviceIdentifier),
+            removeDC: candidateFamily == .g10sProBT
         ) { [weak self] samples in
             guard let self else { return }
             self.delegate?.bluetoothBridge(self, didDecode: samples)
@@ -960,6 +1031,55 @@ extension BluetoothRemoteBridge {
             AppLogger.shared.write("ATVV AUDIO rejected reason=decode_backlog")
             _ = requestMicrophoneClose()
             stopStreaming(reason: .decodeBacklog)
+        }
+    }
+
+    private static let g10VoiceSignalWindow: TimeInterval = 0.12
+
+    // HID and ATVV arrive on separate callbacks. Pair one rising edge with one remote
+    // signal in either order, without consuming the next independent press.
+    private func recordG10VoiceSignal(respondingToHostOpen: Bool = false) {
+        guard candidateFamily == .g10sProBT else { return }
+        // A host reply belongs to the preceding HID edge or 0x08, never to the next press.
+        if !respondingToHostOpen {
+            g10UnpairedVoiceSignalAt = g10VoiceSearchFallback == nil ? nowUptime() : nil
+        }
+        cancelG10VoiceSearchFallback()
+    }
+
+    func cancelG10VoiceSearchFallback() {
+        g10VoiceSearchFallback?.cancel()
+        g10VoiceSearchFallback = nil
+    }
+
+    /// G10S Pro BT may emit only Consumer AC Search (0x0221) on the first voice press before
+    /// the host opens ATVV once. If no `0x04`/`0x08` arrives within 120 ms, open (or close if
+    /// already streaming) from the host side so the first press works seamlessly.
+    func handleHIDVoiceSearchFallback(delay: TimeInterval = BluetoothRemoteBridge.g10VoiceSignalWindow) {
+        guard candidateFamily == .g10sProBT,
+              lifecycle.isReady,
+              capabilitiesConfirmed
+        else { return }
+        if let signalAt = g10UnpairedVoiceSignalAt {
+            g10UnpairedVoiceSignalAt = nil
+            if nowUptime() - signalAt <= Self.g10VoiceSignalWindow { return }
+        }
+        cancelG10VoiceSearchFallback()
+        g10VoiceSearchFallback = scheduleMicrophoneClose(delay) { [weak self] in
+            guard let self,
+                  self.candidateFamily == .g10sProBT,
+                  self.lifecycle.isReady,
+                  self.capabilitiesConfirmed
+            else { return }
+            self.g10VoiceSearchFallback = nil
+            self.expireG10MicrophoneOpenIfNeeded()
+            if self.streaming {
+                let closed = self.requestMicrophoneClose()
+                AppLogger.shared.write("ATVV MIC_CLOSE requested reason=g10_hid_search_fallback written=\(closed)")
+            } else if !self.microphoneOpened, !self.microphoneClosePending {
+                let opened = self.requestMicrophoneOpen()
+                AppLogger.shared.write("ATVV MIC_OPEN requested reason=g10_hid_search_fallback written=\(opened)")
+            }
         }
     }
 

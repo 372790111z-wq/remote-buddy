@@ -66,6 +66,15 @@ extension BridgeAppModel {
             expectedName: expectedName,
             among: unboundCandidates
         ) {
+            // A missing BLE name makes identified() match by VID/PID alone. Do not
+            // let passive association preempt the shared-ID setup decision.
+            if identity == .t1Remote {
+                if let namedFamily = HIDRemoteMonitor.sharedHIDProductFamily(matched.name) {
+                    guard namedFamily == RemoteCatalog.descriptor(for: model).protocolFamily else { return nil }
+                } else if expectedName == nil {
+                    return nil
+                }
+            }
             return matched
         }
         // When a remote's macOS Bluetooth name differs from its HID name
@@ -94,7 +103,6 @@ extension BridgeAppModel {
     @discardableResult
     func bindCompatibleRemote(_ candidate: RemoteHIDCandidate, profileID: UUID, manually: Bool) -> Bool {
         guard let profile = settings.remoteDeviceProfiles.first(where: { $0.id == profileID }),
-              settings.allowsSetupCandidate(hidFingerprint: candidate.id, model: profile.model),
               let identifier = profile.bluetoothIdentifier,
               let bridge = connections.bridges[identifier], case .ready = bridge.state else { return false }
         let descriptor = RemoteCatalog.descriptor(for: profile.model)

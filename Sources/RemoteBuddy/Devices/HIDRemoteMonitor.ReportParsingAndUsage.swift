@@ -156,6 +156,8 @@ extension HIDRemoteMonitor {
     }
 
     func parseAndProcess(reportID: UInt32, data: Data, source: String) {
+        // A previously promoted probe may still receive reports after setup has ended.
+        guard profileID != nil || allowsDiscoveryInput() else { return }
         if let rejectReason = shouldRejectBTLEServerLogGoogleReport(reportID: reportID, data: data) {
             diagnosticLogger("HID GOOGLE report dropped reason=\(rejectReason) source=\(source)")
             return
@@ -305,7 +307,7 @@ extension HIDRemoteMonitor {
             let targetProfileID = resolvedProfileID ?? profileID
             let reportingModel = targetProfileID.flatMap { id in
                 settings.remoteDeviceProfiles.first(where: { $0.id == id })?.model
-            } ?? .t1Remote
+            } ?? reportedModel
             let suppressConfiguredAction = OnboardingControlValidationPolicy.suppressConfiguredActions(
                 at: settings.onboardingStep,
                 source: settings.onboardingControlSource,
@@ -715,6 +717,7 @@ extension HIDRemoteMonitor {
         hidActiveUsages.remove(usage)
         gattPendingGestureButtons.remove(button)
         t1Adapter?.removeActiveUsage(usage)
+        g10sAdapter?.removeActiveUsage(usage)
         _ = onRuntimeButton?(profileID, button, .release)
         emitActiveButtons()
     }

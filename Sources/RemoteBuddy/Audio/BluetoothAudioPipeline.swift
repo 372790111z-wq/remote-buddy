@@ -56,6 +56,7 @@ final class BluetoothAudioPipeline: @unchecked Sendable {
         sampleRate: Double = 16_000,
         frameFormat: ATVVFrameFormat? = nil,
         gainDB: Double = 10,
+        removeDC: Bool = false,
         onDecoded: (@MainActor @Sendable ([Int16]) -> Void)? = nil,
         onStop: @escaping @MainActor @Sendable () -> Void
     ) {
@@ -71,7 +72,8 @@ final class BluetoothAudioPipeline: @unchecked Sendable {
                 frameSize: frameSize,
                 sampleRate: sampleRate,
                 frameFormat: frameFormat,
-                gainDB: gainDB
+                gainDB: gainDB,
+                removeDC: removeDC
             )
             decoder.reset()
             lock.withLock { if generation == token { fragmentBytes = 0 } }
@@ -138,6 +140,7 @@ final class BluetoothAudioPipeline: @unchecked Sendable {
         sampleRate: Double = 16_000,
         frameFormat: ATVVFrameFormat? = nil,
         gainDB: Double,
+        removeDC: Bool = false,
         onDecoded: @escaping @MainActor @Sendable ([Int16]) -> Void
     ) -> Bool {
         guard !data.isEmpty else { return true }
@@ -153,7 +156,8 @@ final class BluetoothAudioPipeline: @unchecked Sendable {
                 frameSize: frameSize,
                 sampleRate: sampleRate,
                 frameFormat: frameFormat,
-                gainDB: gainDB
+                gainDB: gainDB,
+                removeDC: removeDC
             )
             if batches.isEmpty {
                 lock.withLock {

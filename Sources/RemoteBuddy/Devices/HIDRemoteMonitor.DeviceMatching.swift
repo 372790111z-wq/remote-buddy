@@ -161,7 +161,7 @@ extension HIDRemoteMonitor {
                     "HID CONNECTED mode=monitored " +
                         AppLogger.errorFields(domain: "io_return", code: Int($0), fieldPrefix: "seize_error") +
                         metadataSuffix
-                } ?? "HID CONNECTED mode=monitored reason=t1_passthrough\(metadataSuffix)"
+                } ?? "HID CONNECTED mode=monitored reason=\(family.rawValue)_passthrough\(metadataSuffix)"
             )
             onDeviceConnected?(profileID, fingerprint)
             return true
@@ -413,6 +413,8 @@ extension HIDRemoteMonitor {
         }
         let discoveryReport: ParsedHIDReport?
         if deviceFingerprint == nil, targetFingerprint == nil {
+            // Keep the probe passive until setup starts. Decoding can itself trigger voice actions.
+            guard allowsDiscoveryInput() else { return }
             guard let parsed = parseReport(reportID: reportID, data: data, source: reportSource) else {
                 return
             }
@@ -445,6 +447,7 @@ extension HIDRemoteMonitor {
                     fingerprint: fingerprint
                 ) else {
                     t1Adapter?.resetReportState()
+                    g10sAdapter?.resetReportState()
                     clearT1PassthroughTracking()
                     diagnosticLogger("HID REPORT rejected reason=device_activation_failed path=\(path.logName)")
                     return
@@ -573,25 +576,50 @@ extension HIDRemoteMonitor {
         return result
     }
 
+    nonisolated static func sharedHIDProductFamily(_ name: String?) -> RemoteProtocolFamily? {
+        if G10SProBTProtocol.isCandidateName(name) { return .g10sProBT }
+        if T1RemoteProtocol.isCandidateName(name) { return .t1Remote }
+        return nil
+    }
+
     nonisolated static func matchesProtocolFamily(
         _ family: RemoteProtocolFamily,
         identity: RemoteHIDIdentity,
         fingerprint: String,
+        productName: String? = nil,
+        setupFamily: RemoteProtocolFamily? = nil,
         profiles: [RemoteDeviceProfile]
     ) -> Bool {
-        let matching = profiles.filter {
-            RemoteCatalog.descriptor(for: $0.model).protocolFamily == family &&
-                $0.hidFingerprint == fingerprint
+        let profilesForFingerprint = profiles.filter { $0.hidFingerprint == fingerprint }
+        if !profilesForFingerprint.isEmpty {
+            return profilesForFingerprint.contains { profile in
+                guard RemoteCatalog.descriptor(for: profile.model).protocolFamily == family else {
+                    return false
+                }
+                return (profile.compatibleHIDBinding?.identity == identity &&
+                    profile.compatibleHIDBinding?.fingerprint == fingerprint) ||
+                    (profile.compatibleHIDBinding == nil &&
+                        RemoteCatalog.descriptor(for: profile.model).standardHIDIdentity == identity)
+            }
         }
-        if RemoteCatalog.standardHIDIdentities(for: [family]).contains(identity), matching.isEmpty {
-            return true
+        guard RemoteCatalog.standardHIDIdentities(for: [family]).contains(identity) else {
+            return false
         }
-        return matching.contains { profile in
-            (profile.compatibleHIDBinding?.identity == identity &&
-             profile.compatibleHIDBinding?.fingerprint == fingerprint) ||
-                (profile.compatibleHIDBinding == nil &&
-                 RemoteCatalog.descriptor(for: profile.model).standardHIDIdentity == identity)
+        guard identity == .t1Remote else { return true }
+        if let namedFamily = sharedHIDProductFamily(productName) { return namedFamily == family }
+
+        // Only an explicit setup choice may disambiguate an unnamed 620A:0407.
+        // Never override a known product or guess between pending BLE profiles.
+        guard setupFamily == family,
+              !ForeignVoiceRemoteProduct.isExcludedFromT1CloneFallback(productName),
+              !XiaomiVoiceRemoteNameMatcher.matches(productName)
+        else { return false }
+        let pending = profiles.filter {
+            $0.bluetoothIdentifier != nil && $0.hidFingerprint == nil &&
+                RemoteCatalog.descriptor(for: $0.model).standardHIDIdentity == identity
         }
+        return pending.isEmpty || (pending.count == 1 &&
+            RemoteCatalog.descriptor(for: pending[0].model).protocolFamily == family)
     }
 
     func resolvedReportFamily(
@@ -602,10 +630,14 @@ extension HIDRemoteMonitor {
             return (.googleATVV, metadata.identity?.googleRemoteModel)
         }
         guard !isGoogleCandidateIdentity(device, metadata: metadata) else { return nil }
+        if enabledFamilies.contains(.g10sProBT), isG10SProBTDevice(device, metadata: metadata) {
+            return (.g10sProBT, nil)
+        }
         if enabledFamilies.contains(.t1Remote), isT1Device(device, metadata: metadata) {
             return (.t1Remote, nil)
         }
-        guard !isT1CandidateIdentity(device, metadata: metadata) else { return nil }
+        guard !isT1CandidateIdentity(device, metadata: metadata),
+              !isG10SProBTCandidateIdentity(device, metadata: metadata) else { return nil }
         return (.xiaomi, nil)
     }
 
@@ -618,7 +650,8 @@ extension HIDRemoteMonitor {
             fingerprint: Self.fingerprint(for: device),
             identity: RemoteHIDIdentity.read(from: device),
             locationID: Self.locationID(for: device),
-            reportDescriptor: IOHIDDeviceGetProperty(device, kIOHIDReportDescriptorKey as CFString) as? Data
+            reportDescriptor: IOHIDDeviceGetProperty(device, kIOHIDReportDescriptorKey as CFString) as? Data,
+            productName: RemoteHIDIdentity.readProductName(from: device)
         )
         cachedDeviceMetadata[key] = resolved
         return resolved
@@ -637,6 +670,26 @@ extension HIDRemoteMonitor {
             .googleATVV,
             identity: identity,
             fingerprint: fingerprint,
+            productName: resolved.productName,
+            profiles: settings.remoteDeviceProfiles
+        )
+    }
+
+    func isG10SProBTCandidateIdentity(_ device: IOHIDDevice, metadata: CachedDeviceMetadata? = nil) -> Bool {
+        guard let identity = (metadata ?? self.metadata(for: device)).identity else { return false }
+        return identity == .g10sProBT || settings.compatibleHIDIdentities(for: [.g10sProBT]).contains(identity)
+    }
+
+    func isG10SProBTDevice(_ device: IOHIDDevice, metadata: CachedDeviceMetadata? = nil) -> Bool {
+        let resolved = metadata ?? self.metadata(for: device)
+        guard let fingerprint = resolved.fingerprint,
+              let identity = resolved.identity else { return false }
+        return Self.matchesProtocolFamily(
+            .g10sProBT,
+            identity: identity,
+            fingerprint: fingerprint,
+            productName: resolved.productName,
+            setupFamily: settings.sharedHIDSetupFamily,
             profiles: settings.remoteDeviceProfiles
         )
     }
@@ -654,6 +707,8 @@ extension HIDRemoteMonitor {
             .t1Remote,
             identity: identity,
             fingerprint: fingerprint,
+            productName: resolved.productName,
+            setupFamily: settings.sharedHIDSetupFamily,
             profiles: settings.remoteDeviceProfiles
         )
     }
