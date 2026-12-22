@@ -24,6 +24,7 @@ extension AppSettings {
                         self.buttonBindings = Self.defaultBindings
                         self.buttonShortcuts = [:]
                         self.buttonShortcutDeliveryModes = [:]
+                        self.buttonSecondaryShortcuts = [:]
                         self.buttonApplicationProfileIDs = [:]
                         self.buttonURLs = [:]
                         self.buttonPhraseTexts = [:]
@@ -68,6 +69,9 @@ extension AppSettings {
             buttonBindings[button] = action
             if action != .customShortcut {
                 buttonShortcutDeliveryModes.removeValue(forKey: button)
+            }
+            if action != .customShortcutSequence {
+                buttonSecondaryShortcuts.removeValue(forKey: button)
             }
             if action != .textSnippet {
                 buttonPhraseTexts.removeValue(forKey: button)
@@ -368,6 +372,7 @@ extension AppSettings {
                         buttonBindings: mappings.parsedButtonBindings,
                         buttonShortcuts: mappings.parsedButtonShortcuts,
                         buttonShortcutDeliveryModes: mappings.parsedButtonShortcutDeliveryModes,
+                        buttonSecondaryShortcuts: mappings.parsedButtonSecondaryShortcuts,
                         buttonApplicationProfileIDs: parsedAppIDs,
                         buttonURLs: mappings.parsedButtonURLs,
                         buttonPhraseTexts: mappings.parsedButtonPhraseTexts,
@@ -447,10 +452,12 @@ extension AppSettings {
                 profile.mappings.parsedButtonBindings
             ) { _, saved in saved }
             let shortcuts = profile.mappings.parsedButtonShortcuts
+            let secondaryShortcuts = profile.mappings.parsedButtonSecondaryShortcuts
             if trigger == .singleClick {
                 return ConfiguredButtonAction(
                     action: bindings[button] ?? .disabled,
                     shortcut: shortcuts[button],
+                    secondaryShortcut: secondaryShortcuts[button],
                     shortcutDeliveryMode: profile.mappings.parsedButtonShortcutDeliveryModes[button],
                     applicationProfileID: profile.mappings.parsedButtonApplicationProfileIDs[button],
                     urlString: profile.mappings.parsedButtonURLs[button],
@@ -469,6 +476,7 @@ extension AppSettings {
             return ConfiguredButtonAction(
                 action: buttonBindings[button] ?? .disabled,
                 shortcut: buttonShortcuts[button],
+                secondaryShortcut: buttonSecondaryShortcuts[button],
                 shortcutDeliveryMode: buttonShortcutDeliveryModes[button],
                 applicationProfileID: applicationProfileID(for: button),
                 urlString: urlString(for: button),
@@ -552,6 +560,7 @@ extension AppSettings {
             }
             buttonShortcuts = profile.mappings.parsedButtonShortcuts
             buttonShortcutDeliveryModes = profile.mappings.parsedButtonShortcutDeliveryModes
+            buttonSecondaryShortcuts = profile.mappings.parsedButtonSecondaryShortcuts
             buttonApplicationProfileIDs = profile.mappings.parsedButtonApplicationProfileIDs
             buttonURLs = profile.mappings.parsedButtonURLs
             buttonPhraseTexts = profile.mappings.parsedButtonPhraseTexts
@@ -967,6 +976,7 @@ extension AppSettings {
             buttonBindings = mappings.parsedButtonBindings
             buttonShortcuts = [:]
             buttonShortcutDeliveryModes = [:]
+            buttonSecondaryShortcuts = [:]
             buttonApplicationProfileIDs = [:]
             buttonURLs = [:]
             buttonPhraseTexts = [:]
@@ -1017,6 +1027,7 @@ extension AppSettings {
             buttonBindings: mappings.parsedButtonBindings,
             buttonShortcuts: mappings.parsedButtonShortcuts,
             buttonShortcutDeliveryModes: mappings.parsedButtonShortcutDeliveryModes,
+            buttonSecondaryShortcuts: mappings.parsedButtonSecondaryShortcuts,
             buttonApplicationProfileIDs: mappings.parsedButtonApplicationProfileIDs,
             buttonURLs: mappings.parsedButtonURLs,
             buttonPhraseTexts: mappings.parsedButtonPhraseTexts,
