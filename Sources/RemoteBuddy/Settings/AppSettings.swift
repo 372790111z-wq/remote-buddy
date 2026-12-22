@@ -254,8 +254,34 @@ final class AppSettings: ObservableObject {
         didSet { saveRemoteDeviceProfiles() }
     }
 
+    /// Raw JSON entries for remote profiles saved by a newer app version (for example,
+    /// containing an unknown `RemoteModel` raw value). Preserved across saves so running an
+    /// older build does not wipe either known remotes or the newer build's profiles.
+    var preservedUnknownRemoteProfileObjects: [PreservedUnknownRemoteProfile] = []
+
+    /// Ordered lowercased profile IDs from initial decode to keep relative order across saves.
+    var preservedRemoteProfileIDOrder: [String] = []
+
+    /// Persisted selection string when it points at a preserved future-model profile.
+    var preservedSelectedRemoteProfileID: String?
+
+    /// Prevents automatic fallback selection from overwriting a persisted selection that
+    /// points to a preserved future-model profile.
+    private(set) var suppressSelectedProfilePersistence = false
+
     @Published var selectedRemoteProfileID: UUID? {
-        didSet { defaults.set(selectedRemoteProfileID?.uuidString, forKey: Keys.selectedRemoteProfileID) }
+        didSet {
+            guard !suppressSelectedProfilePersistence else { return }
+            preservedSelectedRemoteProfileID = nil
+            defaults.set(selectedRemoteProfileID?.uuidString, forKey: Keys.selectedRemoteProfileID)
+        }
+    }
+
+    func withPreservedSelectedProfilePersistence(_ block: () -> Void) {
+        let previous = suppressSelectedProfilePersistence
+        suppressSelectedProfilePersistence = true
+        defer { suppressSelectedProfilePersistence = previous }
+        block()
     }
 
     @Published var applicationLanguage: AppLanguage {
@@ -357,9 +383,9 @@ final class AppSettings: ObservableObject {
     }
 
     private(set) var isLoadingRemoteProfile = false
-    private var isEditingMappings = false
+    var isEditingMappings = false
     private var mappingNeedsPersistence = false
-    private var profilesNeedPersistence = false
+    var profilesNeedPersistence = false
 
     func withLoadingRemoteProfile<T>(_ block: () throws -> T) rethrows -> T {
         isLoadingRemoteProfile = true
@@ -388,14 +414,6 @@ final class AppSettings: ObservableObject {
             mappingNeedsPersistence = true
         } else {
             saveButtonMappings()
-        }
-    }
-
-    func saveRemoteDeviceProfiles() {
-        if isEditingMappings {
-            profilesNeedPersistence = true
-        } else {
-            encodeAndSave(remoteDeviceProfiles, forKey: Keys.remoteDeviceProfiles)
         }
     }
 
@@ -677,25 +695,31 @@ final class AppSettings: ObservableObject {
             from: defaults,
             corrupted: &corruptedKeys
         )
-        if
-            let decoded = Self.decodeSetting(
-                [RemoteDeviceProfile].self,
-                forKey: Keys.remoteDeviceProfiles,
-                from: defaults,
-                corrupted: &corruptedKeys
-            ),
-            !decoded.isEmpty
-        {
-            var profiles = decoded
+        let loadedProfiles = Self.decodeRemoteDeviceProfiles(from: defaults, corrupted: &corruptedKeys)
+        preservedUnknownRemoteProfileObjects = loadedProfiles.preserved
+        preservedRemoteProfileIDOrder = loadedProfiles.idOrder
+        let rawSavedSelection = defaults.string(forKey: Keys.selectedRemoteProfileID)
+        let savedID = rawSavedSelection.flatMap(UUID.init(uuidString:))
+        if let savedID,
+           loadedProfiles.preserved.contains(where: { $0.id == savedID.uuidString.lowercased() }) {
+            preservedSelectedRemoteProfileID = rawSavedSelection
+        }
+        if !loadedProfiles.profiles.isEmpty {
+            var profiles = loadedProfiles.profiles
             for index in profiles.indices {
                 _ = Self.seedDefaultApplicationProfilesIfNeeded(in: &profiles[index])
             }
             remoteDeviceProfiles = profiles
             AppLogger.shared.write("SETTINGS loaded category=remote_profiles count=\(profiles.count)")
-            let savedID = defaults.string(forKey: Keys.selectedRemoteProfileID).flatMap(UUID.init(uuidString:))
-            selectedRemoteProfileID = remoteDeviceProfiles.contains(where: { $0.id == savedID })
-                ? savedID
-                : remoteDeviceProfiles.first?.id
+            if remoteDeviceProfiles.contains(where: { $0.id == savedID }) {
+                selectedRemoteProfileID = savedID
+            } else if preservedSelectedRemoteProfileID != nil {
+                withPreservedSelectedProfilePersistence {
+                    selectedRemoteProfileID = remoteDeviceProfiles.first?.id
+                }
+            } else {
+                selectedRemoteProfileID = remoteDeviceProfiles.first?.id
+            }
             if let selectedRemoteProfileID,
                let selected = remoteDeviceProfiles.first(where: { $0.id == selectedRemoteProfileID }) {
                 if let storedGain = selected.gainDB, storedGain.isFinite, (0...24).contains(storedGain) { gainDB = storedGain }
