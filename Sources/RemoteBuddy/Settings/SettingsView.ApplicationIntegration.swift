@@ -23,7 +23,6 @@ extension SettingsView {
 }
 
 enum CustomIntegrationNotice: Equatable {
-    case builtInAlreadySupported(String)
     case ownAppNotAllowed
     case alreadyAdded(String)
     case bundleIdentifierMissing
@@ -37,7 +36,7 @@ enum CustomIntegrationNotice: Equatable {
         switch self {
         case .savedAccessibility, .savedCoordinate:
             return false
-        case .builtInAlreadySupported, .ownAppNotAllowed, .alreadyAdded,
+        case .ownAppNotAllowed, .alreadyAdded,
              .bundleIdentifierMissing, .saveFailed, .openFailed, .timedOut:
             return true
         }
@@ -135,6 +134,15 @@ private enum CustomIntegrationTestResult: Equatable {
     case openFailed
 }
 
+private struct NativeVoiceShortcutEditorRequest: Identifiable {
+    let entryID: String
+    let displayName: String
+    let currentShortcut: CustomKeyboardShortcut?
+    let enableOnSave: Bool
+
+    var id: String { entryID }
+}
+
 private struct ApplicationIntegrationsContentView: View {
     @ObservedObject var model: BridgeAppModel
     @ObservedObject var settings: AppSettings
@@ -146,11 +154,12 @@ private struct ApplicationIntegrationsContentView: View {
     let openAccessibilityPermission: () -> Void
 
     @State private var bannerState = ApplicationIntegrationBannerState()
-    @State private var pendingDeleteIntegration: CustomApplicationIntegration?
-    @State private var testResults: [UUID: CustomIntegrationTestResult] = [:]
-    @State private var activeTestGenerations: [UUID: UInt64] = [:]
-    @State private var activeTestTasks: [UUID: Task<Void, Never>] = [:]
-    @State private var activeTestOperations: [UUID: ScheduledOperation] = [:]
+    @State private var pendingDeleteEntry: AppIntegrationEntry?
+    @State private var editingShortcutRequest: NativeVoiceShortcutEditorRequest?
+    @State private var testResults: [String: CustomIntegrationTestResult] = [:]
+    @State private var activeTestGenerations: [String: UInt64] = [:]
+    @State private var activeTestTasks: [String: Task<Void, Never>] = [:]
+    @State private var activeTestOperations: [String: ScheduledOperation] = [:]
 
     private var mutedSuccessAccent: Color {
         AppTheme.successAccent(for: colorScheme)
@@ -178,17 +187,20 @@ private struct ApplicationIntegrationsContentView: View {
     }
 
     private var allIntegrationsEnabled: Bool {
-        settings.enabledApplicationIntegrations == settings.bulkEnabledBuiltIns
-            && settings.customApplicationIntegrations
-                .filter { $0.target != nil }
-                .allSatisfy(\.isEnabled)
+        settings.allFocusIntegrationsEnabled
     }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text(localization.text("application_integration.introduction"))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 6) {
+                Text(localization.text("application_integration.introduction"))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Label(localization.text("application_integration.accessibility_help"), systemImage: "accessibility")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if !accessibilityGranted {
                 GlassPanel {
                     VStack(alignment: .leading, spacing: 8) {
@@ -224,35 +236,12 @@ private struct ApplicationIntegrationsContentView: View {
 
             unifiedNotificationBanner
 
-            let customEntries = ApplicationIntegrationListEntry.sorted(
-                builtIn: [],
-                custom: settings.customApplicationIntegrations,
-                using: localization
-            )
-            let builtInEntries = ApplicationIntegrationListEntry.sorted(
-                builtIn: AppIntegrationCatalog.all,
-                custom: [],
-                using: localization
-            )
-
-            ForEach(customEntries) { entry in
-                if case let .custom(integration) = entry {
-                    customIntegrationCard(integration)
+            let entries = settings.sortedApplicationIntegrationEntries(using: localization)
+            VStack(spacing: 12) {
+                ForEach(entries) { entry in
+                    applicationIntegrationCard(entry)
                 }
             }
-
-            LazyVGrid(columns: [GridItem(.flexible()), GridItem(.flexible())], spacing: 12) {
-                ForEach(builtInEntries) { entry in
-                    if case let .builtIn(definition) = entry {
-                        builtInIntegrationCard(definition)
-                    }
-                }
-            }
-
-            Label(localization.text("application_integration.accessibility_help"), systemImage: "accessibility")
-                .font(.caption)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
         }
         .onChange(of: model.applicationIntegrationStatus) { _, status in
             bannerState.receiveRuntimeStatus(status)
@@ -260,23 +249,30 @@ private struct ApplicationIntegrationsContentView: View {
         .onChange(of: captureCoordinator.lastOutcome) { _, outcome in
             guard let outcome else { return }
             switch outcome {
-            case let .saved(id, _, kind):
-                let name = settings.customApplicationIntegration(id: id)?.displayName ?? ""
+            case let .saved(entryID, _, kind):
+                let name = settings.applicationIntegrationEntry(
+                    id: entryID,
+                    using: { localization.text($0) }
+                )?.displayName ?? ""
                 bannerState.showNotice(kind == .accessibility ? .savedAccessibility(name) : .savedCoordinate(name))
-                testResults.removeValue(forKey: id)
-            case let .saveFailed(id):
-                let custom = settings.customApplicationIntegration(id: id)
-                if let builtIn = ApplicationIntegration.matching(custom?.bundleIdentifier),
-                   settings.isApplicationIntegrationEnabled(builtIn) {
-                    bannerState.showNotice(.builtInAlreadySupported(builtIn.displayName(using: localization)))
-                } else {
-                    bannerState.showNotice(.saveFailed(custom?.displayName ?? ""))
-                }
-            case let .openFailed(id):
-                let name = settings.customApplicationIntegration(id: id)?.displayName ?? ""
+                testResults.removeValue(forKey: entryID)
+            case let .saveFailed(entryID):
+                let name = settings.applicationIntegrationEntry(
+                    id: entryID,
+                    using: { localization.text($0) }
+                )?.displayName ?? ""
+                bannerState.showNotice(.saveFailed(name))
+            case let .openFailed(entryID):
+                let name = settings.applicationIntegrationEntry(
+                    id: entryID,
+                    using: { localization.text($0) }
+                )?.displayName ?? ""
                 bannerState.showNotice(.openFailed(name))
-            case let .timedOut(id):
-                let name = settings.customApplicationIntegration(id: id)?.displayName ?? ""
+            case let .timedOut(entryID):
+                let name = settings.applicationIntegrationEntry(
+                    id: entryID,
+                    using: { localization.text($0) }
+                )?.displayName ?? ""
                 bannerState.showNotice(.timedOut(name))
             case .cancelled:
                 break
@@ -285,33 +281,62 @@ private struct ApplicationIntegrationsContentView: View {
         .onDisappear {
             cancelAllCustomIntegrationTests()
         }
+        .sheet(item: $editingShortcutRequest) { request in
+            KeyboardShortcutEditor(
+                shortcut: request.currentShortcut,
+                purpose: .voice,
+                titleOverride: String(
+                    format: localization.text("application_integration.voice_mode.sheet_title"),
+                    locale: localization.locale,
+                    request.displayName
+                ),
+                subtitleOverride: localization.text("application_integration.voice_mode.sheet_subtitle"),
+                onSelect: { shortcut in
+                    if let current = settings.applicationIntegrationEntry(
+                        id: request.entryID,
+                        using: { localization.text($0) }
+                    ) {
+                        var updated = current.nativeVoice
+                        updated.shortcut = shortcut
+                        if request.enableOnSave {
+                            updated.isEnabled = true
+                        }
+                        settings.setApplicationNativeVoice(updated, for: request.entryID)
+                    }
+                    editingShortcutRequest = nil
+                },
+                onCancel: {
+                    editingShortcutRequest = nil
+                }
+            )
+        }
         .confirmationDialog(
             localization.text("application_integration.custom.delete_confirm.title"),
             isPresented: Binding(
-                get: { pendingDeleteIntegration != nil },
-                set: { if !$0 { pendingDeleteIntegration = nil } }
+                get: { pendingDeleteEntry != nil },
+                set: { if !$0 { pendingDeleteEntry = nil } }
             )
         ) {
             Button(localization.text("common.action.delete"), role: .destructive) {
-                if let integration = pendingDeleteIntegration {
-                    cancelCustomIntegrationTest(id: integration.id)
-                    if captureCoordinator.activeIntegrationID == integration.id {
+                if let entry = pendingDeleteEntry {
+                    cancelCustomIntegrationTest(entryID: entry.id)
+                    if captureCoordinator.activeEntryID == entry.id {
                         captureCoordinator.cancelCapture()
                     }
-                    testResults.removeValue(forKey: integration.id)
-                    settings.removeCustomApplicationIntegration(id: integration.id)
+                    testResults.removeValue(forKey: entry.id)
+                    settings.removeApplicationIntegration(id: entry.id)
                 }
-                pendingDeleteIntegration = nil
+                pendingDeleteEntry = nil
             }
             Button(localization.text("common.action.cancel"), role: .cancel) {
-                pendingDeleteIntegration = nil
+                pendingDeleteEntry = nil
             }
         } message: {
-            if let integration = pendingDeleteIntegration {
+            if let entry = pendingDeleteEntry {
                 Text(String(
                     format: localization.text("application_integration.custom.delete_confirm.message"),
                     locale: localization.locale,
-                    arguments: [integration.displayName]
+                    arguments: [entry.displayName]
                 ))
             }
         }
@@ -391,71 +416,117 @@ private struct ApplicationIntegrationsContentView: View {
         }
     }
 
-    private func builtInIntegrationCard(_ definition: AppIntegrationDefinition) -> some View {
-        let application = definition.integration
-        return GlassPanel {
-            VStack(alignment: .leading, spacing: 6) {
-                HStack {
-                    let name = definition.displayName(using: localization)
-                    Text(name).font(.headline)
+    private func applicationIntegrationCard(_ entry: AppIntegrationEntry) -> some View {
+        GlassPanel {
+            VStack(alignment: .leading, spacing: 10) {
+                HStack(alignment: .center, spacing: 8) {
+                    Text(entry.displayName)
+                        .font(.headline)
+
+                    if entry.isFocusActive {
+                        statusPill(
+                            entry.focusMode == .builtIn
+                                ? localization.text("application_integration.focus.mode.built_in")
+                                : localization.text("application_integration.focus.mode.custom"),
+                            tint: .secondary
+                        )
+                    }
+
+                    if entry.isNativeVoiceActive {
+                        statusPill(
+                            localization.text("application_integration.voice_mode.section_title"),
+                            tint: .accentColor
+                        )
+                    }
+
                     Spacer()
-                    Toggle(name, isOn: Binding(
-                        get: { settings.isApplicationIntegrationEnabled(application) },
-                        set: { settings.setApplicationIntegration(application, enabled: $0) }
-                    ))
-                    .toggleStyle(.switch)
-                    .labelsHidden()
-                    .accessibilityLabel(name)
+
+                    if entry.isRemovable {
+                        Button(role: .destructive) {
+                            pendingDeleteEntry = entry
+                        } label: {
+                            Text(localization.text("common.action.delete"))
+                        }
+                        .compatibilityButtonStyle(.standard)
+                    }
                 }
-                Text(localization.text(definition.detailKey))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+
+                Divider()
+
+                focusSection(for: entry)
+
+                Divider()
+
+                nativeVoiceSection(for: entry)
             }
-            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            .frame(maxWidth: .infinity, alignment: .leading)
         }
     }
 
-    private func customIntegrationCard(_ integration: CustomApplicationIntegration) -> some View {
-        let isRecordingThis = captureCoordinator.activeIntegrationID == integration.id
-        let testResult = testResults[integration.id]
+    private func statusPill(_ title: String, tint: Color) -> some View {
+        Text(title)
+            .font(.caption2.weight(.semibold))
+            .foregroundStyle(tint)
+            .padding(.horizontal, 7)
+            .padding(.vertical, 2)
+            .background(tint.opacity(0.12), in: Capsule())
+    }
 
-        return GlassPanel {
-            VStack(alignment: .leading, spacing: 10) {
-                HStack(alignment: .center, spacing: 8) {
-                    Text(integration.displayName)
-                        .font(.headline)
+    private func focusSection(for entry: AppIntegrationEntry) -> some View {
+        let isRecordingThis = captureCoordinator.activeEntryID == entry.id
+        let testResult = testResults[entry.id]
 
-                    Text(localization.text("application_integration.custom.badge.custom"))
-                        .font(.caption2.weight(.semibold))
-                        .foregroundStyle(Color.accentColor)
-                        .padding(.horizontal, 7)
-                        .padding(.vertical, 2)
-                        .background(Color.accentColor.opacity(0.12), in: Capsule())
-
-                    targetKindBadge(integration.target)
-
-                    Spacer()
-
-                    Toggle(
-                        integration.displayName,
-                        isOn: Binding(
-                            get: { integration.isEnabled },
-                            set: { settings.setCustomApplicationIntegration(id: integration.id, enabled: $0) }
-                        )
+        return VStack(alignment: .leading, spacing: 8) {
+            HStack(alignment: .center, spacing: 12) {
+                Text(localization.text("application_integration.focus.section_title"))
+                    .font(.subheadline.weight(.semibold))
+                Spacer()
+                Picker(
+                    localization.text("application_integration.focus.section_title"),
+                    selection: Binding(
+                        get: { entry.focusMode },
+                        set: { settings.setApplicationFocusMode($0, for: entry.id) }
                     )
-                    .toggleStyle(.switch)
-                    .labelsHidden()
-                    .disabled(integration.target == nil)
-                    .accessibilityLabel(integration.displayName)
+                ) {
+                    Text(localization.text("application_integration.focus.mode.off"))
+                        .tag(AppFocusMode.off)
+                    if entry.hasBuiltInFocus {
+                        Text(localization.text("application_integration.focus.mode.built_in"))
+                            .tag(AppFocusMode.builtIn)
+                    }
+                    Text(localization.text("application_integration.focus.mode.custom"))
+                        .tag(AppFocusMode.custom)
                 }
+                .pickerStyle(.segmented)
+                .labelsHidden()
+                .frame(maxWidth: entry.hasBuiltInFocus ? 280 : 190)
+                .accessibilityLabel(
+                    "\(entry.displayName) \(localization.text("application_integration.focus.section_title"))"
+                )
+            }
 
-                Text(targetDescription(for: integration.target))
-                    .font(.callout)
-                    .foregroundStyle(integration.target == nil ? mutedWarningAccent : .secondary)
+            switch entry.focusMode {
+            case .off:
+                Text(localization.text("application_integration.focus.detail.off"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            case .builtIn:
+                if let detailKey = entry.builtInFocusDetailKey {
+                    Text(localization.text(detailKey))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+            case .custom:
+                Text(targetDescription(for: entry.customFocusTarget))
+                    .font(.caption)
+                    .foregroundStyle(entry.customFocusTarget == nil ? mutedWarningAccent : .secondary)
                     .fixedSize(horizontal: false, vertical: true)
 
                 HStack(spacing: 8) {
+                    targetKindBadge(entry.customFocusTarget)
+
                     if let testResult {
                         testResultBadge(testResult)
                     }
@@ -463,35 +534,121 @@ private struct ApplicationIntegrationsContentView: View {
                     Spacer()
 
                     Button(
-                        integration.target == nil
+                        entry.customFocusTarget == nil
                             ? localization.text("application_integration.custom.record")
                             : localization.text("application_integration.custom.rerecord")
                     ) {
-                        if let builtIn = ApplicationIntegration.matching(integration.bundleIdentifier),
-                           settings.isApplicationIntegrationEnabled(builtIn) {
-                            bannerState.showNotice(.builtInAlreadySupported(builtIn.displayName(using: localization)))
-                        } else {
-                            beginRecording(for: integration.id)
-                        }
+                        beginRecording(for: entry.id)
                     }
-                    .compatibilityButtonStyle(integration.target == nil ? .prominent : .standard)
+                    .compatibilityButtonStyle(entry.customFocusTarget == nil ? .prominent : .standard)
                     .disabled(isRecordingThis)
 
                     Button(localization.text("application_integration.custom.test")) {
-                        testCustomIntegrationFocus(integration)
+                        testCustomFocus(for: entry)
                     }
                     .compatibilityButtonStyle(.standard)
-                    .disabled(integration.target == nil || testResult == .testing || isRecordingThis)
-
-                    Button(role: .destructive) {
-                        pendingDeleteIntegration = integration
-                    } label: {
-                        Text(localization.text("common.action.delete"))
-                    }
-                    .compatibilityButtonStyle(.standard)
+                    .disabled(entry.customFocusTarget == nil || testResult == .testing || isRecordingThis)
                 }
             }
-            .frame(maxWidth: .infinity, alignment: .leading)
+        }
+    }
+
+    private func nativeVoiceSection(for entry: AppIntegrationEntry) -> some View {
+        let config = entry.nativeVoice
+        let preset = entry.defaultNativeVoicePreset
+        let effectiveShortcut = config.shortcut
+        let showsShortcutControls = effectiveShortcut != nil || preset != nil
+
+        return VStack(alignment: .leading, spacing: 8) {
+            Text(localization.text("application_integration.voice_mode.section_title"))
+                .font(.subheadline.weight(.semibold))
+
+            if entry.isNativeVoiceActive {
+                Text(localization.text("application_integration.voice_mode.mic_hint"))
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+
+            if showsShortcutControls, let shortcut = effectiveShortcut {
+                HStack(alignment: .center, spacing: 8) {
+                    Text(localization.text("application_integration.voice_mode.shortcut_label"))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+
+                    Text(shortcut.detailedDisplayName(using: localization, showsModifierSymbols: true))
+                        .font(.caption.monospaced().weight(.medium))
+                        .padding(.horizontal, 8)
+                        .padding(.vertical, 3)
+                        .background(
+                            Color.primary.opacity(0.07),
+                            in: RoundedRectangle(cornerRadius: 6, style: .continuous)
+                        )
+
+                    Button(localization.text("application_integration.voice_mode.change_shortcut")) {
+                        editingShortcutRequest = NativeVoiceShortcutEditorRequest(
+                            entryID: entry.id,
+                            displayName: entry.displayName,
+                            currentShortcut: shortcut,
+                            enableOnSave: false
+                        )
+                    }
+                    .compatibilityButtonStyle(.standard)
+
+                    Picker(
+                        localization.text("application_integration.voice_mode.shortcut_label"),
+                        selection: Binding(
+                            get: { config.gestureMode },
+                            set: { nextGesture in
+                                var updated = config
+                                updated.gestureMode = nextGesture
+                                settings.setApplicationNativeVoice(updated, for: entry.id)
+                            }
+                        )
+                    ) {
+                        Text(localization.text("application_integration.voice_mode.gesture.toggle"))
+                            .tag(AppNativeVoiceGestureMode.toggle)
+                        Text(localization.text("application_integration.voice_mode.gesture.hold"))
+                            .tag(AppNativeVoiceGestureMode.hold)
+                    }
+                    .pickerStyle(.segmented)
+                    .labelsHidden()
+                    .frame(maxWidth: 160)
+
+                    Spacer(minLength: 0)
+                }
+            }
+
+            HStack {
+                Text(localization.text("application_integration.voice_mode.toggle_label"))
+                    .font(.callout)
+                Spacer()
+                Toggle(
+                    localization.text("application_integration.voice_mode.toggle_label"),
+                    isOn: Binding(
+                        get: { entry.isNativeVoiceActive },
+                        set: { enabled in
+                            if enabled, config.voiceKeyMode == nil {
+                                editingShortcutRequest = NativeVoiceShortcutEditorRequest(
+                                    entryID: entry.id,
+                                    displayName: entry.displayName,
+                                    currentShortcut: preset?.shortcut,
+                                    enableOnSave: true
+                                )
+                                return
+                            }
+                            var updated = config
+                            updated.isEnabled = enabled
+                            settings.setApplicationNativeVoice(updated, for: entry.id)
+                        }
+                    )
+                )
+                .toggleStyle(.switch)
+                .labelsHidden()
+                .accessibilityLabel(
+                    "\(entry.displayName) \(localization.text("application_integration.voice_mode.toggle_label"))"
+                )
+            }
         }
     }
 
@@ -585,12 +742,6 @@ private struct ApplicationIntegrationsContentView: View {
 
     private func noticeMessage(for notice: CustomIntegrationNotice) -> String {
         switch notice {
-        case let .builtInAlreadySupported(name):
-            return String(
-                format: localization.text("application_integration.custom.notice.built_in"),
-                locale: localization.locale,
-                name
-            )
         case .ownAppNotAllowed:
             return localization.text("application_integration.custom.notice.own_app")
         case let .alreadyAdded(name):
@@ -661,12 +812,10 @@ private struct ApplicationIntegrationsContentView: View {
             bannerState.showNotice(.ownAppNotAllowed)
             return
         }
-        if let builtIn = AppIntegrationCatalog.definition(matching: bundleID),
-           settings.isApplicationIntegrationEnabled(builtIn.integration) {
-            bannerState.showNotice(.builtInAlreadySupported(builtIn.displayName(using: localization)))
-            return
-        }
-        if let existing = settings.customApplicationIntegration(matching: bundleID) {
+        if let existing = settings.applicationIntegrationEntry(
+            matching: bundleID,
+            using: { localization.text($0) }
+        ) {
             bannerState.showNotice(.alreadyAdded(existing.displayName))
             return
         }
@@ -675,29 +824,27 @@ private struct ApplicationIntegrationsContentView: View {
             displayName: displayName,
             bundleIdentifier: bundleID,
             applicationPath: url.path,
-            isEnabled: false,
-            target: nil
+            focusMode: .custom,
+            target: nil,
+            nativeVoice: AppNativeVoiceConfiguration()
         )
-        guard let createdID = settings.addCustomApplicationIntegration(created) else { return }
+        guard settings.addCustomApplicationIntegration(created) != nil else { return }
         bannerState.clearNotice()
-        if accessibilityGranted && KeyboardInjector.isAccessibilityTrusted {
-            beginRecording(for: createdID)
-        }
     }
 
-    private func beginRecording(for integrationID: UUID) {
+    private func beginRecording(for entryID: String) {
         guard accessibilityGranted && KeyboardInjector.isAccessibilityTrusted else {
             openAccessibilityPermission()
             return
         }
         bannerState.clearNotice()
-        captureCoordinator.startCapture(for: integrationID, localization: localization)
+        captureCoordinator.startCapture(for: entryID, localization: localization)
     }
 
-    private func cancelCustomIntegrationTest(id: UUID) {
-        activeTestGenerations[id, default: 0] &+= 1
-        activeTestTasks.removeValue(forKey: id)?.cancel()
-        activeTestOperations.removeValue(forKey: id)?.cancel()
+    private func cancelCustomIntegrationTest(entryID: String) {
+        activeTestGenerations[entryID, default: 0] &+= 1
+        activeTestTasks.removeValue(forKey: entryID)?.cancel()
+        activeTestOperations.removeValue(forKey: entryID)?.cancel()
     }
 
     private func cancelAllCustomIntegrationTests() {
@@ -712,69 +859,80 @@ private struct ApplicationIntegrationsContentView: View {
         activeTestOperations.removeAll()
     }
 
-    private func testCustomIntegrationFocus(_ integration: CustomApplicationIntegration) {
+    private func resolveApplicationURL(for entry: AppIntegrationEntry) -> URL? {
+        if let appPath = entry.applicationPath {
+            let savedURL = URL(fileURLWithPath: appPath)
+            if Bundle(url: savedURL)?.bundleIdentifier == entry.bundleIdentifier {
+                return savedURL
+            }
+        }
+        for bundleID in entry.launchBundleIdentifiers + entry.foregroundBundleIdentifiers {
+            if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) {
+                return url
+            }
+        }
+        return nil
+    }
+
+    private func testCustomFocus(for entry: AppIntegrationEntry) {
         guard accessibilityGranted && KeyboardInjector.isAccessibilityTrusted else {
             openAccessibilityPermission()
             return
         }
-        let integrationID = integration.id
-        cancelCustomIntegrationTest(id: integrationID)
+        guard let target = entry.customFocusTarget else { return }
+        let entryID = entry.id
+        cancelCustomIntegrationTest(entryID: entryID)
 
-        let savedURL = URL(fileURLWithPath: integration.applicationPath)
-        let appURL: URL?
-        if Bundle(url: savedURL)?.bundleIdentifier == integration.bundleIdentifier {
-            appURL = savedURL
-        } else {
-            appURL = NSWorkspace.shared.urlForApplication(withBundleIdentifier: integration.bundleIdentifier)
-        }
-        guard let appURL else {
-            testResults[integrationID] = .openFailed
+        guard let appURL = resolveApplicationURL(for: entry) else {
+            testResults[entryID] = .openFailed
             return
         }
 
-        let generation = activeTestGenerations[integrationID, default: 0]
-        testResults[integrationID] = .testing
+        let generation = activeTestGenerations[entryID, default: 0]
+        testResults[entryID] = .testing
         let configuration = NSWorkspace.OpenConfiguration()
         configuration.activates = true
         configuration.createsNewApplicationInstance = false
         NSWorkspace.shared.openApplication(at: appURL, configuration: configuration) { runningApp, error in
             let pid = runningApp?.processIdentifier
+            let resolvedBundleID = runningApp?.bundleIdentifier ?? entry.bundleIdentifier
             let openFailed = (error != nil || pid == nil)
             Task { @MainActor in
-                guard activeTestGenerations[integrationID] == generation,
-                      settings.customApplicationIntegration(id: integrationID) != nil
+                guard activeTestGenerations[entryID] == generation,
+                      settings.applicationIntegrationEntry(id: entryID, using: { localization.text($0) }) != nil
                 else { return }
                 guard !openFailed, let pid else {
-                    testResults[integrationID] = .openFailed
+                    testResults[entryID] = .openFailed
                     return
                 }
                 let task = Task { @MainActor in
                     try? await Task.sleep(for: .milliseconds(400))
                     guard !Task.isCancelled,
-                          activeTestGenerations[integrationID] == generation,
-                          settings.customApplicationIntegration(id: integrationID) != nil
+                          activeTestGenerations[entryID] == generation,
+                          settings.applicationIntegrationEntry(id: entryID, using: { localization.text($0) }) != nil
                     else { return }
                     let operation = KeyboardInjector.focusCustomIntegratedApplication(
-                        integration,
+                        bundleIdentifier: resolvedBundleID,
+                        target: target,
                         processIdentifier: pid
                     ) { result in
-                        guard activeTestGenerations[integrationID] == generation,
-                              settings.customApplicationIntegration(id: integrationID) != nil
+                        guard activeTestGenerations[entryID] == generation,
+                              settings.applicationIntegrationEntry(id: entryID, using: { localization.text($0) }) != nil
                         else { return }
-                        activeTestTasks.removeValue(forKey: integrationID)
-                        activeTestOperations.removeValue(forKey: integrationID)
+                        activeTestTasks.removeValue(forKey: entryID)
+                        activeTestOperations.removeValue(forKey: entryID)
                         switch result {
                         case .focused:
-                            testResults[integrationID] = .focused
+                            testResults[entryID] = .focused
                         case .preserved:
-                            testResults[integrationID] = .preserved
+                            testResults[entryID] = .preserved
                         case .unavailable, .aborted:
-                            testResults[integrationID] = .unavailable
+                            testResults[entryID] = .unavailable
                         }
                     }
-                    activeTestOperations[integrationID] = operation
+                    activeTestOperations[entryID] = operation
                 }
-                activeTestTasks[integrationID] = task
+                activeTestTasks[entryID] = task
             }
         }
     }

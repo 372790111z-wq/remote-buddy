@@ -289,7 +289,12 @@ final class BridgeAppModel: ObservableObject, BluetoothRemoteBridgeDelegate {
             self?.handleVoiceInputDestinationState(state)
         }
     )
-    lazy var voiceTapTrigger = VoiceTapTrigger(selectedMode: { [settings] in settings.effectiveVoiceKeyMode })
+    lazy var voiceTapTrigger = VoiceTapTrigger(selectedMode: { [weak self] in
+        self?.voiceTapSession.activeTarget?.voiceKeyMode
+            ?? self?.voiceSession.activeVoiceTarget?.voiceKeyMode
+            ?? self?.settings.effectiveVoiceKeyMode
+            ?? .suggestedShortcut
+    })
     lazy var voiceTapSession = makeVoiceTapSession()
     private var voiceToolCancellable: AnyCancellable?
     private var applicationIntegrationCancellable: AnyCancellable?
@@ -305,6 +310,7 @@ final class BridgeAppModel: ObservableObject, BluetoothRemoteBridgeDelegate {
     var voiceKeyActivationInProgress = false
     var voiceKeyActivationGeneration: UInt64 = 0
     var pendingVoiceKeyActivationCompletion: ((Bool) -> Void)?
+    var pendingVoiceKeyTapReleaseWait: ScheduledOperation?
     var pendingVoiceToolMappingRefresh = false
     var pendingTemporaryVoiceShortcut: (state: VoiceShortcutState, resetGeneration: UInt64, completion: (Bool) -> Void)?
     weak var longRecordingBridge: BluetoothRemoteBridge?
@@ -460,7 +466,7 @@ final class BridgeAppModel: ObservableObject, BluetoothRemoteBridgeDelegate {
                 self?.voiceToolDidChange()
             }
         applicationIntegrationCancellable = Publishers.CombineLatest(
-            settings.$enabledApplicationIntegrations.removeDuplicates(),
+            settings.$catalogApplicationIntegrations.removeDuplicates(),
             settings.$customApplicationIntegrations.removeDuplicates()
         )
             .dropFirst().receive(on: RunLoop.main)

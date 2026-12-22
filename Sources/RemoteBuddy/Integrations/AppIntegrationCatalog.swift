@@ -102,6 +102,7 @@ struct AppIntegrationDefinition: Sendable {
     let titleLocalizationKey: String?
     let detailKey: String
     let focus: ComposerFocusProfile
+    let defaultNativeVoice: AppNativeVoicePreset?
 
     init(
         integration: ApplicationIntegration,
@@ -112,7 +113,8 @@ struct AppIntegrationDefinition: Sendable {
         title: String,
         titleLocalizationKey: String? = nil,
         detailKey: String,
-        focus: ComposerFocusProfile = .generic
+        focus: ComposerFocusProfile = .generic,
+        defaultNativeVoice: AppNativeVoicePreset? = nil
     ) {
         self.integration = integration
         self.id = integration.rawValue
@@ -126,6 +128,7 @@ struct AppIntegrationDefinition: Sendable {
         self.titleLocalizationKey = titleLocalizationKey
         self.detailKey = detailKey
         self.focus = focus
+        self.defaultNativeVoice = defaultNativeVoice
     }
 
     func displayName(using localize: (String) -> String) -> String {

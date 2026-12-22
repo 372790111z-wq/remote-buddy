@@ -14,6 +14,7 @@ enum ApplicationIntegration: String, CaseIterable, Identifiable, Sendable {
     var bundleIdentifier: String { definition.bundleIdentifier }
     var title: String { definition.title }
     var detailKey: String { definition.detailKey }
+    var defaultNativeVoice: AppNativeVoicePreset? { definition.defaultNativeVoice }
 
     func displayName(using localize: (String) -> String) -> String {
         definition.displayName(using: localize)
@@ -49,8 +50,8 @@ enum ApplicationIntegrationPreparationState: Equatable {
 final class ApplicationIntegrationController {
     typealias Focuser = (ApplicationIntegration, pid_t, @escaping (ApplicationFocusResult) -> Void) -> ScheduledOperation
     typealias DetailedFocuser = (ApplicationIntegration, pid_t, Bool, @escaping (ApplicationFocusResult) -> Void) -> ScheduledOperation
-    typealias CustomFocuser = (CustomApplicationIntegration, pid_t, @escaping (ApplicationFocusResult) -> Void) -> ScheduledOperation
-    struct VoiceInputTarget {
+    typealias CustomFocuser = (String, CustomIntegrationInputTarget, pid_t, @escaping (ApplicationFocusResult) -> Void) -> ScheduledOperation
+    struct VoiceInputTarget: Equatable, Sendable {
         let bundleIdentifier: String?
         let pid: pid_t
     }
@@ -98,9 +99,10 @@ final class ApplicationIntegrationController {
                 )
             }
         }
-        self.focusCustom = focusCustom ?? { integration, pid, done in
+        self.focusCustom = focusCustom ?? { bundleIdentifier, target, pid, done in
             KeyboardInjector.focusCustomIntegratedApplication(
-                integration,
+                bundleIdentifier: bundleIdentifier,
+                target: target,
                 processIdentifier: pid,
                 completion: done
             )
@@ -120,7 +122,7 @@ final class ApplicationIntegrationController {
                 MainActor.assumeIsolated { self?.cancelPending(reason: .targetChanged) }
             })
         }
-        settingsSubscription = settings.$enabledApplicationIntegrations.removeDuplicates().dropFirst()
+        settingsSubscription = settings.$catalogApplicationIntegrations.removeDuplicates().dropFirst()
             .receive(on: RunLoop.main).sink { [weak self] _ in self?.cancelPending() }
         customSettingsSubscription = settings.$customApplicationIntegrations.removeDuplicates().dropFirst()
             .receive(on: RunLoop.main).sink { [weak self] _ in self?.cancelPending() }
@@ -135,14 +137,16 @@ final class ApplicationIntegrationController {
         completion: @escaping (VoiceInputDestinationWaitResult) -> Void
     ) -> VoiceInputDestinationWait {
         cancelPending()
-        guard started else { return .immediate }
-        if let expectedTarget, !isCurrentVoiceInputTarget(expectedTarget) {
+        let snapshot = currentVoiceInputTarget()
+        if let expectedTarget,
+           snapshot?.pid != expectedTarget.pid || snapshot?.bundleIdentifier != expectedTarget.bundleIdentifier {
             let bundle = expectedTarget.bundleIdentifier ?? "unknown"
             AppLogger.shared.write("APP INTEGRATION cancelled bundle=\(bundle) reason=\(VoiceInputDestinationCancellation.targetChanged.rawValue)")
             onStateChange(.cancelled(.targetChanged))
             return .cancelled(.targetChanged)
         }
-        guard let target = currentVoiceInputTarget(),
+        guard started else { return .immediate }
+        guard let target = snapshot,
               let integrationTarget = settings.activeApplicationIntegrationTarget(for: target.bundleIdentifier)
         else { return .immediate }
         onTarget(target)
@@ -167,8 +171,8 @@ final class ApplicationIntegrationController {
         switch integrationTarget {
         case let .builtIn(integration):
             task = focus(integration, target.pid, resyncFocusedComposer) { finishFocus($0, false) }
-        case let .custom(custom):
-            task = focusCustom(custom, target.pid) { finishFocus($0, false) }
+        case let .custom(bundleIdentifier, _, customTarget):
+            task = focusCustom(bundleIdentifier, customTarget, target.pid) { finishFocus($0, false) }
         }
         if generation == requestID, pendingCompletion != nil { pendingFocus = task }
         else { task.cancel() }
@@ -239,29 +243,48 @@ final class ApplicationIntegrationController {
 
 extension AppSettings {
     func isApplicationIntegrationEnabled(_ application: ApplicationIntegration) -> Bool {
-        enabledApplicationIntegrations.contains(application.rawValue)
+        applicationIntegrationEntry(id: AppIntegrationEntry.catalogID(for: application))?.isActive ?? false
     }
 
     func setApplicationIntegration(_ application: ApplicationIntegration, enabled: Bool) {
-        if enabled { enabledApplicationIntegrations.insert(application.rawValue) }
-        else { enabledApplicationIntegrations.remove(application.rawValue) }
-    }
-
-    var bulkEnabledBuiltIns: Set<String> {
-        let overrides = customApplicationIntegrations.compactMap { item in
-            item.target == nil ? nil : ApplicationIntegration.matching(item.bundleIdentifier)?.rawValue
+        let entryID = AppIntegrationEntry.catalogID(for: application)
+        if enabled {
+            setApplicationFocusMode(.builtIn, for: entryID)
+        } else {
+            setApplicationFocusMode(.off, for: entryID)
+            var voice = nativeVoiceConfiguration(for: application)
+            voice.isEnabled = false
+            setNativeVoiceConfiguration(voice, for: application)
         }
-        return Set(ApplicationIntegration.allCases.map(\.rawValue)).subtracting(overrides)
     }
 
     func setAllApplicationIntegrations(enabled: Bool) {
-        let nextBuiltIn = enabled ? bulkEnabledBuiltIns : []
-        if enabledApplicationIntegrations != nextBuiltIn {
-            enabledApplicationIntegrations = nextBuiltIn
+        for definition in AppIntegrationCatalog.all {
+            let entryID = AppIntegrationEntry.catalogID(for: definition.integration)
+            guard let entry = applicationIntegrationEntry(id: entryID) else { continue }
+            if enabled {
+                if entry.focusMode == .off {
+                    setApplicationFocusMode(.builtIn, for: entryID)
+                }
+            } else {
+                setApplicationFocusMode(.off, for: entryID)
+                if entry.nativeVoice.isEnabled {
+                    var voice = entry.nativeVoice
+                    voice.isEnabled = false
+                    setApplicationNativeVoice(voice, for: entryID)
+                }
+            }
         }
         var updatedCustom = customApplicationIntegrations
-        for index in updatedCustom.indices where updatedCustom[index].target != nil {
-            updatedCustom[index].isEnabled = enabled
+        for index in updatedCustom.indices {
+            if enabled {
+                if updatedCustom[index].focusMode == .off, updatedCustom[index].target != nil {
+                    updatedCustom[index].focusMode = .custom
+                }
+            } else {
+                updatedCustom[index].focusMode = .off
+                updatedCustom[index].nativeVoice.isEnabled = false
+            }
         }
         if updatedCustom != customApplicationIntegrations {
             customApplicationIntegrations = updatedCustom

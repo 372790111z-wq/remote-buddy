@@ -6,21 +6,63 @@ import CoreBluetooth
 import Foundation
 
 extension BridgeAppModel {
+    func resolveVoiceTargetForCurrentFrontmost() -> ResolvedVoiceTarget {
+        let frontmost = applicationIntegrationController.currentVoiceInputTarget()
+        if let frontmost,
+           let bundleID = frontmost.bundleIdentifier,
+           let active = settings.activeNativeVoiceIntegration(for: bundleID),
+           let keyMode = active.config.voiceKeyMode {
+            return .appNativeVoice(
+                integrationName: active.name,
+                bundleIdentifier: active.bundleIdentifier,
+                pid: frontmost.pid,
+                keyMode: keyMode,
+                gestureMode: active.config.gestureMode
+            )
+        }
+        return .globalVoiceTool(
+            mode: settings.effectiveVoiceKeyMode,
+            tapModeEnabled: settings.effectiveVoiceTapModeEnabled,
+            target: frontmost
+        )
+    }
+
     func makeVoiceTapSession(
         schedule: @escaping OperationScheduler = ScheduledOperation.mainQueue
     ) -> VoiceTapSessionController {
         var startTarget: ApplicationIntegrationController.VoiceInputTarget?
         return VoiceTapSessionController(
             startTapCount: { [weak self] in
-                self?.settings.onboardingVoiceTool.functionKeyStartTapCount ?? 1
+                guard let self else { return 1 }
+                let resolvedTapTarget = self.voiceTapSession.activeTarget ?? self.voiceSession.activeVoiceTarget
+                if resolvedTapTarget?.isAppNative == true {
+                    return 1
+                }
+                return self.settings.onboardingVoiceTool.functionKeyStartTapCount
             },
             schedule: schedule,
             destinationReadiness: { [weak self] completion in
                 guard let self else { return .immediate }
-                startTarget = self.settings.onboardingVoiceTool.functionKeyStartTapCount > 1
-                    ? self.applicationIntegrationController.currentVoiceInputTarget() : nil
+                let resolvedTapTarget = self.voiceTapSession.activeTarget ?? self.voiceSession.activeVoiceTarget
+                if let activeTarget = resolvedTapTarget, activeTarget.isAppNative {
+                    startTarget = activeTarget.pinnedApplicationTarget
+                    return self.prepareIntegratedVoiceInputDestination(
+                        includeInputSourceSwitch: false,
+                        expectedTarget: activeTarget.pinnedApplicationTarget,
+                        completion: completion,
+                        onTarget: { target in
+                            if startTarget == nil { startTarget = target }
+                        }
+                    )
+                }
+                let pinnedGlobalTarget = resolvedTapTarget?.pinnedApplicationTarget
+                startTarget = pinnedGlobalTarget ?? (self.settings.onboardingVoiceTool.functionKeyStartTapCount > 1
+                    ? self.applicationIntegrationController.currentVoiceInputTarget() : nil)
                 return self.prepareIntegratedVoiceInputDestination(
-                    completion: completion, onTarget: { target in
+                    includeInputSourceSwitch: true,
+                    expectedTarget: pinnedGlobalTarget,
+                    completion: completion,
+                    onTarget: { target in
                         if startTarget == nil { startTarget = target }
                     }
                 )
@@ -33,11 +75,27 @@ extension BridgeAppModel {
                 }
                 return true
             },
+            validateStop: { [weak self] in
+                guard let self else { return true }
+                let resolvedTapTarget = self.voiceTapSession.activeTarget ?? self.voiceSession.activeVoiceTarget
+                guard resolvedTapTarget?.isAppNative == true,
+                      let target = startTarget ?? resolvedTapTarget?.pinnedApplicationTarget
+                else { return true }
+                guard self.applicationIntegrationController.isCurrentVoiceInputTarget(target) else {
+                    AppLogger.shared.write("VOICE TAP stop_skipped reason=target_changed")
+                    self.recordApplicationIntegrationStatus(.cancelled(.targetChanged))
+                    return false
+                }
+                return true
+            },
             setTriggerPressed: { [weak self, trigger = voiceTapTrigger] pressed in
                 let submitted = trigger.setPressed(pressed)
                 if pressed {
                     self?.completeApplicationIntegrationVoiceTrigger(started: submitted)
-                    if submitted { self?.preferredInputSourceMonitor.markVoiceTriggerSubmitted() }
+                    let resolvedTapTarget = self?.voiceTapSession.activeTarget ?? self?.voiceSession.activeVoiceTarget
+                    if submitted, resolvedTapTarget?.isAppNative != true {
+                        self?.preferredInputSourceMonitor.markVoiceTriggerSubmitted()
+                    }
                 }
                 return submitted
             },
@@ -68,11 +126,20 @@ extension BridgeAppModel {
             pendingPlaybackDuration: { [weak self] in self?.audio.output.pendingPlaybackDuration ?? 0 },
             logger: { AppLogger.shared.write($0) },
             onIdle: { [weak self, trigger = voiceTapTrigger] in
+                startTarget = nil
                 trigger.reset()
-                self?.preferredInputSourceMonitor.endVoiceSession()
-                self?.flushPendingVoiceToolMappingRefresh()
-                self?.releaseVirtualAudioOutputIfUnused(reason: "voice_tap_idle")
-                KeyboardInjector.startPostVoicePhantomModifierSweep()
+                guard let self else { return }
+                let anotherSessionOwnsVoice = self.voiceSession.isActive
+                    || self.voiceKeyLatch.isHeld
+                    || self.voiceKeyActivationInProgress
+                    || self.voiceSession.pendingKeyRelease != nil
+                if !anotherSessionOwnsVoice {
+                    self.voiceSession.clearActiveVoiceTarget()
+                    self.preferredInputSourceMonitor.endVoiceSession()
+                    KeyboardInjector.startPostVoicePhantomModifierSweep()
+                }
+                self.flushPendingVoiceToolMappingRefresh()
+                self.releaseVirtualAudioOutputIfUnused(reason: "voice_tap_idle")
             }
         )
     }
@@ -81,12 +148,18 @@ extension BridgeAppModel {
     /// Tap pre-roll covers one shared four-second focus/input-source/destination budget.
     /// Cancelling the returned wait is silent because the Fn session owns stop.
     func prepareIntegratedVoiceInputDestination(
+        includeInputSourceSwitch: Bool = true,
+        expectedTarget: ApplicationIntegrationController.VoiceInputTarget? = nil,
         completion: @escaping (VoiceInputDestinationWaitResult) -> Void,
         schedule: @escaping OperationScheduler = ScheduledOperation.mainQueue,
         onTarget: @escaping (ApplicationIntegrationController.VoiceInputTarget) -> Void = { _ in }
     ) -> VoiceInputDestinationWait {
         clearApplicationIntegrationStatus()
-        let initialIntegrationTarget = applicationIntegrationController.currentVoiceInputTarget()
+        if let expectedTarget, !applicationIntegrationController.isCurrentVoiceInputTarget(expectedTarget) {
+            recordApplicationIntegrationStatus(.cancelled(.targetChanged))
+            return .cancelled(.targetChanged)
+        }
+        let initialIntegrationTarget = expectedTarget ?? applicationIntegrationController.currentVoiceInputTarget()
         if let initialIntegrationTarget {
             if applicationIntegrationController.isEnabledVoiceInputTarget(initialIntegrationTarget) {
                 recordApplicationIntegrationStatus(.waiting)
@@ -95,37 +168,50 @@ extension BridgeAppModel {
         }
         let report: (VoiceInputDestinationWaitResult) -> Void = { [weak self] result in
             if case let .cancelled(reason) = result {
-                self?.preferredInputSourceMonitor.endVoiceSession()
+                if includeInputSourceSwitch {
+                    self?.preferredInputSourceMonitor.endVoiceSession()
+                }
                 self?.recordApplicationIntegrationStatus(.cancelled(reason))
             }
             completion(result)
         }
+        var stages: [(@escaping (VoiceInputDestinationWaitResult) -> Void) -> VoiceInputDestinationWait] = []
+        if includeInputSourceSwitch {
+            stages.append { [weak self] done in
+                self?.prepareTapInputSource(completion: done) ?? .cancelled(.superseded)
+            }
+        }
+        stages.append { [weak self] done in
+            guard let self else { return .cancelled(.superseded) }
+            let switchedInputSource = includeInputSourceSwitch
+                && self.preferredInputSourceMonitor.lastExplicitVoiceSessionSwitchedInputSource
+            return self.applicationIntegrationController.prepareForVoiceInput(
+                expectedTarget: initialIntegrationTarget,
+                resyncFocusedComposer: switchedInputSource,
+                onTarget: onTarget,
+                completion: done
+            )
+        }
+        stages.append { [weak self] done in
+            self?.voiceInputDestinationCoordinator.waitUntilReady(completion: done) ?? .cancelled(.superseded)
+        }
         let sequence = VoiceInputPreparationSequence(schedule: schedule)
-        let wait = sequence.start(stages: [
-            { [weak self] done in self?.prepareTapInputSource(completion: done) ?? .cancelled(.superseded) },
-            { [weak self] done in
-                guard let self else { return .cancelled(.superseded) }
-                let switchedInputSource = self.preferredInputSourceMonitor.lastExplicitVoiceSessionSwitchedInputSource
-                return self.applicationIntegrationController.prepareForVoiceInput(
-                    expectedTarget: initialIntegrationTarget,
-                    resyncFocusedComposer: switchedInputSource,
-                    onTarget: onTarget,
-                    completion: done
-                )
-            },
-            { [weak self] done in self?.voiceInputDestinationCoordinator.waitUntilReady(completion: done) ?? .cancelled(.superseded) },
-        ], completion: report)
+        let wait = sequence.start(stages: stages, completion: report)
         switch wait {
         case .immediate:
             return .immediate
         case let .cancelled(reason):
-            preferredInputSourceMonitor.endVoiceSession()
+            if includeInputSourceSwitch {
+                preferredInputSourceMonitor.endVoiceSession()
+            }
             recordApplicationIntegrationStatus(.cancelled(reason))
             return .cancelled(reason)
         case let .waiting(operation):
             return .waiting(.mainQueueCancellation { [weak self] in
                 operation.cancel()
-                self?.preferredInputSourceMonitor.endVoiceSession()
+                if includeInputSourceSwitch {
+                    self?.preferredInputSourceMonitor.endVoiceSession()
+                }
             })
         }
     }
@@ -231,7 +317,10 @@ extension BridgeAppModel {
     /// Native Xiaomi services remain present when the selected card is a
     /// G9N9N. Their mapping follows the global trigger, not the selected family.
     var shouldNeutralizeNativeVoiceKey: Bool {
-        settings.effectiveVoiceKeyMode != .function || settings.effectiveVoiceTapModeEnabled || requiresOrderedVoiceFn
+        settings.effectiveVoiceKeyMode != .function
+            || settings.effectiveVoiceTapModeEnabled
+            || requiresOrderedVoiceFn
+            || settings.hasAnyEnabledNativeVoiceIntegration
     }
 
     var isVoiceConfigurationBusy: Bool {

@@ -110,9 +110,6 @@ struct AppIntegrationCatalogTests {
 
     @Test func chatGPTScoresTheCodexComposerLabel() {
         let window = CGRect(x: 0, y: 0, width: 1200, height: 800)
-        // com.openai.codex (ChatGPT desktop, Codex mode) exposes its composer as an
-        // AXTextArea whose AXTitle/AXDescription is "Work with Codex" with an empty
-        // placeholder and identifier. All three are legitimate evidence in ownText.
         func candidate(title: String, description: String,
                        placeholder: String = "") -> KeyboardInjector.AccessibilityTextCandidate {
             .init(role: "AXTextArea", identifier: "", title: title, description: description, help: "",
@@ -128,11 +125,30 @@ struct AppIntegrationCatalogTests {
                 field, integration: .chatGPT, windowFrame: window
             ) == 220)
         }
-        // Existing wording stays scorable.
         #expect(KeyboardInjector.integratedComposerScore(
             candidate(title: "Ask anything", description: "Ask anything"),
             integration: .chatGPT, windowFrame: window
         ) == 220)
+    }
+
+    @Test func defaultNativeVoicePresetsMatchAntigravityChatGPTAndWorkBuddy() {
+        let antigravity = AppIntegrationCatalog.definition(for: .antigravity).defaultNativeVoice
+        #expect(antigravity?.shortcut.keyCode == 46)
+        #expect(antigravity?.shortcut.modifierFlags == [.control])
+        #expect(antigravity?.shortcut.keyLabel == "M")
+        #expect(antigravity?.gestureMode == .toggle)
+
+        let chatGPT = AppIntegrationCatalog.definition(for: .chatGPT).defaultNativeVoice
+        #expect(chatGPT?.shortcut.keyCode == 2)
+        #expect(chatGPT?.shortcut.modifierFlags == [.command, .shift])
+        #expect(chatGPT?.shortcut.keyLabel == "D")
+        #expect(chatGPT?.gestureMode == .toggle)
+
+        let workBuddy = AppIntegrationCatalog.definition(for: .workBuddy).defaultNativeVoice
+        #expect(workBuddy?.shortcut.keyCode == 2)
+        #expect(workBuddy?.shortcut.modifierFlags == [.command])
+        #expect(workBuddy?.shortcut.keyLabel == "D")
+        #expect(workBuddy?.gestureMode == .toggle)
     }
 
     @Test func defaultLaunchBundleIdentifiersUsesOnlyPrimaryBundleIdentifier() {
