@@ -211,6 +211,45 @@ extension BridgeAppModel {
         AppLogger.shared.write("RC003 EXTENSION finished reason=\(reason)")
     }
 
+    /// Immediately ends an active G9N9N Capture hands-free session when another HID button on
+    /// the same remote is pressed. On G9N9N A3/26.5 firmware, any non-voice button stops audio
+    /// DMA immediately without sending `00 02`; stopping here closes the dictation session right
+    /// away instead of waiting for the 2-second audio-stall error banner.
+    func stopG9N9NHandsFreeOnHIDButton(
+        profileID: UUID?,
+        button: RemoteButton
+    ) {
+        let identifier: UUID
+        let phaseName: String
+        switch smartToggle.phase {
+        case let .handsFreeActive(bridgeID):
+            identifier = bridgeID
+            phaseName = "hands_free"
+        case let .awaitingReopen(bridgeID):
+            identifier = bridgeID
+            phaseName = "awaiting_reopen"
+        default:
+            return
+        }
+        guard let bridge = smartToggle.bridge,
+              bridge.deviceIdentifier == identifier,
+              bridge.prefersCaptureModeMicrophoneOpen
+        else { return }
+        if let profileID,
+           let bridgeProfileID = remoteProfileID(for: bridge),
+           bridgeProfileID != profileID {
+            return
+        }
+        AppLogger.shared.write(
+            "G9N9N SMART_TOGGLE stop_on_hid_button button=\(button.rawValue) phase=\(phaseName)"
+        )
+        if bridge.streaming {
+            bridge.stopStreamForHIDButtonInterruption()
+        } else {
+            abortG9N9NSmartToggleSession(reason: "hid_button_interrupted", requestClose: true)
+        }
+    }
+
     func enterG9N9NSmartToggleAwaitingReopen(
         bridge: BluetoothRemoteBridge,
         identifier: UUID
@@ -220,6 +259,25 @@ extension BridgeAppModel {
         voiceSession.isActive = false
         voiceSession.loggedBluetoothVoiceAudioDeviceIdentifier = nil
         let generation = smartToggle.state.enterAwaitingReopen(bridgeID: identifier)
+        if bridge.awaitingShortTapEchoStop {
+            let fallbackDelay = G9N9NSmartToggleState.shortTapEchoStopFallbackDelay
+            AppLogger.shared.write(
+                "G9N9N SMART_TOGGLE reopen_deferred_for_echo fallback_ms=\(Int((fallbackDelay * 1_000).rounded())) " +
+                    "generation=\(generation)"
+            )
+            smartToggle.reopenDelayTimer = scheduleSmartToggle(fallbackDelay) { [weak self] in
+                guard let self,
+                      self.smartToggle.isAwaitingReopen,
+                      self.smartToggle.generation == generation,
+                      self.smartToggle.bridge === bridge,
+                      bridge.deviceIdentifier == identifier
+                else { return }
+                self.smartToggle.reopenDelayTimer = nil
+                bridge.awaitingShortTapEchoStop = false
+                self.dispatchG9N9NSmartToggleReopen(bridge: bridge, generation: generation)
+            }
+            return
+        }
         let settleDelay = G9N9NSmartToggleState.remainingReopenSettleDelay(
             lastStreamStopAt: bridge.lastVoiceStopAt,
             now: bridge.nowUptime()
@@ -299,6 +357,65 @@ extension BridgeAppModel {
                     reason: "safe_timeout",
                     requestClose: true,
                     suppressStopTap: suppressStopTap
+                )
+            }
+        }
+    }
+
+    static let virtualMicClientStoppedDebounce: TimeInterval = 0.25
+
+    func observeVirtualMicInputClientState() {
+        guard let isRunning = isCompanionVirtualMicInputRunning() else { return }
+        handleVirtualMicInputRunningChanged(isRunning)
+    }
+
+    /// Tracks whether an external dictation tool is actively reading from the separate
+    /// `Remote Buddy Mic` input device during tap-mode hands-free recording. If a client
+    /// was observed reading (`true`) and then stops (`false`) — e.g. the user cancelled
+    /// or finished in the dictation app UI, or the app timed out — stop the remote mic
+    /// without emitting a redundant stop shortcut tap so both sides never invert phase.
+    func handleVirtualMicInputRunningChanged(_ isRunning: Bool) {
+        let usesTapMode = voiceSession.activeVoiceTarget?.usesTapMode
+            ?? settings.effectiveVoiceTapModeEnabled
+        guard usesTapMode, smartToggle.isActive else { return }
+        if isRunning {
+            smartToggle.observedVirtualMicClientActive = true
+            if smartToggle.clientStoppedDebounceTimer != nil {
+                smartToggle.clientStoppedDebounceTimer?.cancel()
+                smartToggle.clientStoppedDebounceTimer = nil
+            }
+            return
+        }
+        guard smartToggle.observedVirtualMicClientActive,
+              case .handsFreeActive = smartToggle.phase,
+              smartToggle.clientStoppedDebounceTimer == nil
+        else { return }
+        let sessionGeneration = smartToggle.sessionGeneration
+        smartToggle.clientStoppedDebounceTimer = scheduleSmartToggle(
+            Self.virtualMicClientStoppedDebounce
+        ) { [weak self] in
+            guard let self,
+                  self.smartToggle.sessionGeneration == sessionGeneration,
+                  case let .handsFreeActive(bridgeID) = self.smartToggle.phase,
+                  self.smartToggle.observedVirtualMicClientActive
+            else { return }
+            self.smartToggle.clientStoppedDebounceTimer = nil
+            if self.isCompanionVirtualMicInputRunning() == true {
+                return
+            }
+            self.smartToggle.suppressNextTapStopOnClose = true
+            AppLogger.shared.write(
+                "G9N9N SMART_TOGGLE stopping reason=virtual_mic_client_stopped suppress_stop_tap=true"
+            )
+            if let bridge = self.smartToggle.bridge,
+               bridge.deviceIdentifier == bridgeID,
+               bridge.streaming {
+                bridge.stopStreamForHIDButtonInterruption()
+            } else {
+                self.abortG9N9NSmartToggleSession(
+                    reason: "virtual_mic_client_stopped",
+                    requestClose: true,
+                    suppressStopTap: true
                 )
             }
         }

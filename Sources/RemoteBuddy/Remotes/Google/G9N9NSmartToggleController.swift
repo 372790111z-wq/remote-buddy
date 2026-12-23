@@ -8,7 +8,17 @@ final class G9N9NSmartToggleController {
     var reopenTimer: ScheduledOperation?
     var deadlineTimer: ScheduledOperation?
     var silenceNoticeTimer: DispatchSourceTimer?
+    var clientStoppedDebounceTimer: ScheduledOperation?
     var suppressNextTapStopOnClose = false
+    /// True once the companion virtual microphone input (`Remote Buddy Mic`) has been
+    /// observed actively running during this session (e.g. a dictation tool opened it).
+    var observedVirtualMicClientActive = false
+    /// Owner and uptime of the hands-free session most recently ended by a remote stop.
+    var lastHandsFreeStop: (bridgeID: UUID, at: TimeInterval)?
+    /// Uptime when the current hands-free segment became active.
+    var handsFreeEnteredAt: TimeInterval?
+    /// Bounded retry count for recovering from a premature Capture-mode stop right after reopen.
+    var prematureStopRecoveryCount = 0
 
     var isActive: Bool { state.isActive }
     var isAwaitingReopen: Bool { state.isAwaitingReopen }
@@ -30,11 +40,16 @@ final class G9N9NSmartToggleController {
         deadlineTimer = nil
         silenceNoticeTimer?.cancel()
         silenceNoticeTimer = nil
+        clientStoppedDebounceTimer?.cancel()
+        clientStoppedDebounceTimer = nil
     }
 
     func reset() {
         cancelTimers()
         suppressNextTapStopOnClose = false
+        observedVirtualMicClientActive = false
+        handsFreeEnteredAt = nil
+        prematureStopRecoveryCount = 0
         bridge = nil
         state.reset()
     }

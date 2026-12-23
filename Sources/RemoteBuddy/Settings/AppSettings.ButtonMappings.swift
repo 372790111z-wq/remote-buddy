@@ -638,6 +638,26 @@ extension AppSettings {
         return profile.effectiveVoiceButtonMode
     }
 
+    /// Whether this remote has answered a Capture-mode `MIC_OPEN` before, so the next
+    /// connection skips the unanswered Playback-mode attempt it never answers.
+    func prefersCaptureModeMicrophoneOpen(forBluetoothIdentifier identifier: UUID?) -> Bool {
+        guard let identifier,
+              let profile = remoteDeviceProfiles.first(where: { $0.bluetoothIdentifier == identifier })
+        else { return false }
+        return profile.prefersCaptureModeMicrophoneOpen == true
+    }
+
+    func setPrefersCaptureModeMicrophoneOpen(_ preferred: Bool, forBluetoothIdentifier identifier: UUID?) {
+        guard let identifier,
+              let index = remoteDeviceProfiles.firstIndex(where: { $0.bluetoothIdentifier == identifier }),
+              remoteDeviceProfiles[index].prefersCaptureModeMicrophoneOpen != preferred
+        else { return }
+        remoteDeviceProfiles[index].prefersCaptureModeMicrophoneOpen = preferred
+        AppLogger.shared.write(
+            "SETTINGS MIC_OPEN_MODE capture_preferred=\(preferred) identifier=\(identifier.uuidString)"
+        )
+    }
+
     func setVoiceButtonMode(_ mode: RemoteVoiceButtonMode, for profileID: UUID?) {
         guard let profileID,
               let index = remoteDeviceProfiles.firstIndex(where: { $0.id == profileID }),

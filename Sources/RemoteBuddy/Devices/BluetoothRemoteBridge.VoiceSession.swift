@@ -20,6 +20,13 @@ extension BluetoothRemoteBridge {
             AppLogger.shared.write("ATVV MIC_OPEN host_request_rejected")
             return false
         }
+        if !prefersCaptureModeMicrophoneOpen,
+           settings.prefersCaptureModeMicrophoneOpen(forBluetoothIdentifier: deviceIdentifier) {
+            // Remembered from an earlier connection: open in Capture mode straight away so
+            // the first hands-free reopen after a relaunch has no 1 s silent fallback gap.
+            prefersCaptureModeMicrophoneOpen = true
+            AppLogger.shared.write("ATVV MIC_OPEN capture_mode_restored")
+        }
         let useCaptureMode = prefersCaptureModeMicrophoneOpen
         let submission = submitControlWrite(ATVVProtocol.microphoneOpen(
             version: capabilities.version,
@@ -265,6 +272,22 @@ extension BluetoothRemoteBridge {
         audioStallWatchdog = nil
     }
 
+    /// Immediately ends an active Capture-mode voice stream when another HID button on G9N9N
+    /// interrupts remote audio DMA, so the host dictation session stops cleanly right away
+    /// instead of waiting for the 2-second audio-stall error banner.
+    func clearIgnoredPreReadyStreamState() {
+        ignoredPreReadyStreamSessionID = nil
+        ignoredPreReadyStreamAt = nil
+        ignoredPreReadyStreamCloseSent = false
+    }
+
+    func stopStreamForHIDButtonInterruption() {
+        _ = requestMicrophoneClose()
+        if streaming {
+            stopStreaming(reason: .localStop)
+        }
+    }
+
     func scheduleMicrophoneCloseWatchdog(for session: UInt8) {
         guard microphoneCloseWatchdog == nil else { return }
         let generation = currentGeneration()
@@ -307,6 +330,8 @@ extension BluetoothRemoteBridge {
         microphoneOpened = false
         clearHostMicrophoneOpenRequest()
         hostOpenedStream = false
+        awaitingShortTapEchoStop = false
+        receivedCaptureContinuationInCurrentStream = false
         audioDecoder.reset()
         if hadVoiceStartNotified {
             voiceStartNotified = false
@@ -356,6 +381,8 @@ extension BluetoothRemoteBridge {
         cancelledMicrophoneOpenAt = nil
         clearHostMicrophoneOpenRequest()
         hostOpenedStream = false
+        awaitingShortTapEchoStop = false
+        receivedCaptureContinuationInCurrentStream = false
         sessionID = 0
         activeStreamSessionID = nil
         streamAudioDiagnostics.reset()
@@ -617,9 +644,16 @@ extension BluetoothRemoteBridge {
                 sampleRate: capabilities.sampleRate,
                 microphoneClosePending: microphoneClosePending
             ) else {
+                if !microphoneClosePending,
+                   !capabilitiesConfirmed || !lifecycle.acceptsProtocolData(generation: generation) {
+                    ignoredPreReadyStreamSessionID = bytes.count >= 4 ? bytes[3] : 0
+                    ignoredPreReadyStreamAt = nowUptime()
+                    ignoredPreReadyStreamCloseSent = false
+                }
                 AppLogger.shared.write("ATVV STREAM_START ignored_not_ready")
                 return
             }
+            clearIgnoredPreReadyStreamState()
             var candidate = capabilities
             if bytes.count >= 3 {
                 let codec = bytes[2]
@@ -651,6 +685,7 @@ extension BluetoothRemoteBridge {
             if answersHostOpen {
                 if hostMicrophoneOpenUsedCaptureMode, !prefersCaptureModeMicrophoneOpen {
                     prefersCaptureModeMicrophoneOpen = true
+                    settings.setPrefersCaptureModeMicrophoneOpen(true, forBluetoothIdentifier: deviceIdentifier)
                     AppLogger.shared.write("ATVV MIC_OPEN capture_mode_preferred")
                 }
                 clearHostMicrophoneOpenRequest()
@@ -688,6 +723,35 @@ extension BluetoothRemoteBridge {
                     "ATVV MIC_CLOSE requested reason=g10_second_press " +
                         "session=\(receivedSessionID) written=\(didClose)"
                 )
+                return
+            }
+            if streaming,
+               hostOpenedStream,
+               prefersCaptureModeMicrophoneOpen,
+               delegate?.bluetoothBridgeIsHandsFreeToggleVoice(self) == true {
+                sessionID = receivedSessionID
+                if let explicitSessionID { activeStreamSessionID = explicitSessionID }
+                receivedCaptureContinuationInCurrentStream = true
+                AppLogger.shared.write(
+                    "ATVV STREAM_START capture_continuation session=\(receivedSessionID)"
+                )
+                return
+            }
+            if !streaming,
+               !answersHostOpen,
+               incomingInteraction == 0x03,
+               hostMicrophoneOpenSentAt == nil,
+               lastVoiceStopReason == .remoteNotification,
+               G9N9NSmartToggleState.isShortTapStopEcho(
+                   lastStopAt: lastVoiceStopAt,
+                   now: nowUptime()
+               ),
+               delegate?.bluetoothBridgeHasActiveToggleVoice(self) == true {
+                awaitingShortTapEchoStop = true
+                AppLogger.shared.write(
+                    "ATVV STREAM_START ignored reason=short_tap_stop_echo session=\(receivedSessionID)"
+                )
+                delegate?.bluetoothBridgeDidObserveShortTapStopEcho(self)
                 return
             }
             if delegate?.bluetoothBridgeShouldStopToggleVoiceOnRemoteAudioStart(
@@ -757,6 +821,35 @@ extension BluetoothRemoteBridge {
             }
         case 0x00:
             guard lifecycle.acceptsProtocolData(generation: generation) else { return }
+            if awaitingShortTapEchoStop, !streaming {
+                awaitingShortTapEchoStop = false
+                let stoppedAt = nowUptime()
+                lastVoiceStopAt = stoppedAt
+                lastStopAt = stoppedAt
+                AppLogger.shared.write("ATVV STREAM_STOP short_tap_stop_echo_finished session=\(sessionID)")
+                delegate?.bluetoothBridgeDidFinishShortTapStopEcho(self)
+                return
+            }
+            if !streaming,
+               ignoredPreReadyStreamAt != nil {
+                let ignoredSession = ignoredPreReadyStreamSessionID ?? 0
+                clearIgnoredPreReadyStreamState()
+                let stoppedAt = nowUptime()
+                lastVoiceStopAt = stoppedAt
+                lastStopAt = stoppedAt
+                AppLogger.shared.write(
+                    "ATVV STREAM_STOP truncated_pre_ready_stream_finished session=\(ignoredSession)"
+                )
+                return
+            }
+            if !streaming,
+               hostMicrophoneOpenSentAt != nil,
+               !localMicrophoneCloseRequested {
+                AppLogger.shared.write(
+                    "ATVV STREAM_STOP ignored_while_host_open_pending session=\(sessionID)"
+                )
+                return
+            }
             let stopReason: BluetoothVoiceStopReason = (bytes.count > 1 && bytes[1] == 0x00)
                 ? .localStop
                 : .remoteNotification
@@ -882,6 +975,8 @@ extension BluetoothRemoteBridge {
         }
         guard !streaming else { return }
         clearHostMicrophoneOpenRequest()
+        awaitingShortTapEchoStop = false
+        receivedCaptureContinuationInCurrentStream = false
         lastVoiceStopReason = nil
         streamStopRecorded = false
         localMicrophoneCloseRequested = false
@@ -980,6 +1075,13 @@ extension BluetoothRemoteBridge {
                 microphoneClosePending: microphoneClosePending
               )
         else {
+            if !microphoneClosePending,
+               ignoredPreReadyStreamAt == nil,
+               !capabilitiesConfirmed || currentGeneration().map({ !lifecycle.acceptsProtocolData(generation: $0) }) == true {
+                ignoredPreReadyStreamSessionID = 0
+                ignoredPreReadyStreamAt = nowUptime()
+                ignoredPreReadyStreamCloseSent = false
+            }
             AppLogger.shared.write("ATVV AUDIO ignored_not_ready")
             return
         }
@@ -993,6 +1095,27 @@ extension BluetoothRemoteBridge {
         cancelledMicrophoneOpenAt = nil
         if !streaming {
             let receivedAt = nowUptime()
+            if let ignoredAt = ignoredPreReadyStreamAt {
+                if ATVVSessionGate.shouldIgnoreTruncatedPreReadyStream(
+                    ignoredAt: ignoredAt,
+                    now: receivedAt
+                ) {
+                    if !ignoredPreReadyStreamCloseSent {
+                        ignoredPreReadyStreamCloseSent = true
+                        let ignoredSession = ignoredPreReadyStreamSessionID ?? 0
+                        let submission = submitControlWrite(ATVVProtocol.microphoneClose(
+                            version: capabilities.version,
+                            sessionID: ignoredSession
+                        ))
+                        AppLogger.shared.write(
+                            "ATVV AUDIO ignored_truncated_pre_ready_stream session=\(ignoredSession) " +
+                                "bytes=\(data.count) close_written=\(submission.isAccepted)"
+                        )
+                    }
+                    return
+                }
+                clearIgnoredPreReadyStreamState()
+            }
             let cooldown = ATVVSessionGate.audioAfterStopCooldown(
                 isT1Candidate: candidateFamily == .t1Remote || candidateFamily == .g10sProBT
             )
