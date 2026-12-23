@@ -692,6 +692,7 @@ extension BluetoothRemoteBridge {
                 )
                 hasObservedBatteryLevel = false
                 lastObservedBatteryLevel = nil
+                lastObservedBatteryRawData = nil
                 delegate?.bluetoothBridge(self, didUpdateBatteryLevel: nil)
             } else if characteristic.uuid == batteryLevelStatusUUID {
                 AppLogger.shared.write(
@@ -822,11 +823,21 @@ extension BluetoothRemoteBridge {
             return
         }
         if characteristic.uuid == batteryLevelUUID {
-            let level = data.first.map(Int.init)
-            guard !hasObservedBatteryLevel || lastObservedBatteryLevel != level else { return }
+            let level = BluetoothBatteryLevelPolicy.decodePercentage(data)
+            let diagnostic = BluetoothBatteryLevelPolicy.diagnosticDescription(data)
+            let rawChanged = !hasObservedBatteryLevel || lastObservedBatteryRawData != data
+            let levelChanged = !hasObservedBatteryLevel || lastObservedBatteryLevel != level
             hasObservedBatteryLevel = true
+            lastObservedBatteryRawData = data
+            if let level {
+                if levelChanged {
+                    AppLogger.shared.write("BLE BATTERY level=\(level) \(diagnostic)")
+                }
+            } else if rawChanged {
+                AppLogger.shared.write("BLE BATTERY level=invalid \(diagnostic)")
+            }
+            guard levelChanged else { return }
             lastObservedBatteryLevel = level
-            AppLogger.shared.write("BLE BATTERY level=\(level.map(String.init) ?? "unknown")")
             delegate?.bluetoothBridge(self, didUpdateBatteryLevel: level)
             return
         }
