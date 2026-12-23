@@ -151,18 +151,61 @@ extension BridgeAppModel {
         refreshRuntimePermissionDiagnosis(trigger: "permission_poll_reapplied")
     }
 
-    func reconnect() {
+    func reconnect(trigger: BluetoothRemoteBridge.ReconnectTrigger = .manual) {
         guard started else { return }
         if connections.bridges.isEmpty && connections.discoveryBridge == nil {
             AppLogger.shared.write("BLE RECONNECT starting_missing_bridges")
-            startBluetoothConnections(userInitiated: true)
+            startBluetoothConnections(userInitiated: trigger == .manual)
             return
         }
+        let skipsActiveHandshake = trigger == .passiveRecovery
         if let selectedBluetoothBridge {
-            selectedBluetoothBridge.reconnectNow()
+            if !skipsActiveHandshake || !selectedBluetoothBridge.isActivelyConnectingOrReady {
+                selectedBluetoothBridge.reconnectNow(trigger: trigger)
+            }
         } else {
-            connections.bridges.values.forEach { $0.reconnectNow() }
-            connections.discoveryBridge?.reconnectNow()
+            for bridge in connections.bridges.values {
+                if !skipsActiveHandshake || !bridge.isActivelyConnectingOrReady {
+                    bridge.reconnectNow(trigger: trigger)
+                }
+            }
+            if let discoveryBridge = connections.discoveryBridge,
+               !skipsActiveHandshake || !discoveryBridge.isActivelyConnectingOrReady {
+                discoveryBridge.reconnectNow(trigger: trigger)
+            }
+        }
+    }
+
+    func reconnect(profileID: UUID) {
+        guard started else { return }
+        guard let identifier = settings.remoteDeviceProfiles.first(where: { $0.id == profileID })?.bluetoothIdentifier else {
+            return
+        }
+        if let bridge = connections.bridges[identifier] {
+            bridge.reconnectNow(trigger: .manual)
+        } else {
+            startBluetoothBridgeIfNeeded(for: identifier, userInitiated: true)
+        }
+    }
+
+    func recoverOnboardingRemoteConnection() {
+        guard started else { return }
+        if shouldDiscoverNewBluetoothRemotes {
+            if connections.discoveryBridge == nil {
+                startBluetoothDiscoveryIfNeeded()
+            } else if let discoveryBridge = connections.discoveryBridge,
+                      !discoveryBridge.isActivelyConnectingOrReady {
+                discoveryBridge.reconnectNow(trigger: .passiveRecovery)
+            }
+            return
+        }
+        if connections.bridges.isEmpty && connections.discoveryBridge == nil {
+            AppLogger.shared.write("BLE RECONNECT starting_missing_bridges")
+            startBluetoothConnections(userInitiated: false)
+            return
+        }
+        if let selectedBluetoothBridge, !selectedBluetoothBridge.isActivelyConnectingOrReady {
+            selectedBluetoothBridge.reconnectNow(trigger: .passiveRecovery)
         }
     }
 
@@ -245,8 +288,9 @@ extension BridgeAppModel {
         }
         if connections.discoveryBridge == nil {
             startBluetoothDiscoveryIfNeeded()
-        } else {
-            connections.discoveryBridge?.reconnectNow()
+        } else if let discoveryBridge = connections.discoveryBridge,
+                  !discoveryBridge.isActivelyConnectingOrReady {
+            discoveryBridge.reconnectNow(trigger: .passiveRecovery)
         }
         AppLogger.shared.write("BLE DISCOVERY refreshed_from_foreground")
     }
