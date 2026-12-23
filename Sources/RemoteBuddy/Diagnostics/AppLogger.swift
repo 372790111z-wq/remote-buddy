@@ -49,7 +49,6 @@ final class AppLogger: @unchecked Sendable {
 
     private let queue = DispatchQueue(label: "RemoteBuddy.logger")
     private let enabledLock: OSAllocatedUnfairLock<Bool>
-    private let formatter: ISO8601DateFormatter
     private let metadata: Metadata
     private let maximumFileSize: UInt64
     private let archiveCount: Int
@@ -120,11 +119,6 @@ final class AppLogger: @unchecked Sendable {
         self.reportFailure = reportFailure ?? { message in
             Self.systemLogger.error("\(message, privacy: .public)")
         }
-
-        let formatter = ISO8601DateFormatter()
-        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        formatter.timeZone = TimeZone(secondsFromGMT: 0)
-        self.formatter = formatter
 
         guard isEnabled else { return }
         openSessionIfNeeded()
@@ -395,6 +389,21 @@ final class AppLogger: @unchecked Sendable {
         return defaults.bool(forKey: diagnosticLoggingEnabledKey)
     }
 
+    private struct LockedUTCFormatter: @unchecked Sendable {
+        let formatter: ISO8601DateFormatter
+    }
+
+    private static let utcTimestampFormatter = OSAllocatedUnfairLock(initialState: {
+        let formatter = ISO8601DateFormatter()
+        formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
+        formatter.timeZone = TimeZone(secondsFromGMT: 0)
+        return LockedUTCFormatter(formatter: formatter)
+    }())
+
+    static func utcTimestamp(_ date: Date) -> String {
+        utcTimestampFormatter.withLock { $0.formatter.string(from: date) }
+    }
+
     static func deviceName(_ rawName: String?) -> String {
         guard let name = rawName?.trimmingCharacters(in: .whitespacesAndNewlines), !name.isEmpty else {
             return "unknown"
@@ -468,7 +477,7 @@ final class AppLogger: @unchecked Sendable {
         }
         do {
             let sequence = nextSequence
-            let line = "\(formatter.string(from: date)) pid=\(metadata.processID) " +
+            let line = "\(Self.utcTimestamp(date)) pid=\(metadata.processID) " +
                 "ver=\(metadata.version) build=\(metadata.build) seq=\(sequence) " +
                 "\(Self.singleLine(message))\n"
             let record = Data(line.utf8)
