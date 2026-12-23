@@ -250,10 +250,13 @@ extension AppSettings {
     private func pruneApplicationOverrides(
         buttons: [RemoteButton],
         triggers: [ButtonTrigger],
-        profileID: UUID?
+        profileID: UUID?,
+        bundleIDs: Set<String>? = nil
     ) {
         var profiles = applicationButtonProfiles(for: profileID)
         guard !profiles.isEmpty else { return }
+
+        let targetBundleIDs = bundleIDs.map { Array($0) } ?? Array(profiles.keys)
 
         // Prune `.singleClick` before `.longPress` so `.longPress` inheritance observes cleared `.singleClick` state.
         let orderedTriggers = triggers.sorted { left, right in
@@ -261,7 +264,7 @@ extension AppSettings {
         }
         var didChange = false
         for trigger in orderedTriggers {
-            for bundleID in Array(profiles.keys) {
+            for bundleID in targetBundleIDs {
                 guard var profile = profiles[bundleID] else { continue }
                 var profileChanged = false
                 for button in buttons {
@@ -367,6 +370,96 @@ extension AppSettings {
 
     func removeApplicationButtonProfile(bundleID: String) {
         applicationButtonProfiles.removeValue(forKey: bundleID)
+    }
+
+    /// Copies one application's button overrides from `sourceProfileID` to a same-model
+    /// `targetProfileID`, overwriting any existing configuration for `bundleID` on the target.
+    @discardableResult
+    func copyApplicationButtonProfile(
+        bundleID: String,
+        from sourceProfileID: UUID,
+        to targetProfileID: UUID
+    ) -> Bool {
+        guard sourceProfileID != targetProfileID,
+              let source = remoteDeviceProfiles.first(where: { $0.id == sourceProfileID }),
+              let target = remoteDeviceProfiles.first(where: { $0.id == targetProfileID }),
+              source.model != .unknown,
+              source.model == target.model,
+              let sourceProfile = applicationButtonProfiles(for: sourceProfileID)[bundleID]
+        else { return false }
+
+        withMappingEdit {
+            var targetProfiles = applicationButtonProfiles(for: targetProfileID)
+            targetProfiles[bundleID] = sourceProfile
+            storeApplicationButtonProfiles(targetProfiles, for: targetProfileID)
+            pruneApplicationOverrides(
+                buttons: RemoteButton.allCases,
+                triggers: [.singleClick, .doubleClick, .longPress],
+                profileID: targetProfileID,
+                bundleIDs: [bundleID]
+            )
+        }
+        AppLogger.shared.write(
+            "SETTINGS MAPPING copied scope=application bundle=\(bundleID) " +
+                "model=\(source.model.rawValue) from=\(sourceProfileID) to=\(targetProfileID)"
+        )
+        return true
+    }
+
+    /// Copies the base (all-applications default) mappings from `sourceProfileID` to a
+    /// same-model `targetProfileID`, preserving the target's own per-application overrides
+    /// while pruning any overrides that now match the copied base mappings.
+    @discardableResult
+    func copyBaseButtonMappings(
+        from sourceProfileID: UUID,
+        to targetProfileID: UUID
+    ) -> Bool {
+        guard sourceProfileID != targetProfileID,
+              let sourceIndex = remoteDeviceProfiles.firstIndex(where: { $0.id == sourceProfileID }),
+              let targetIndex = remoteDeviceProfiles.firstIndex(where: { $0.id == targetProfileID }),
+              remoteDeviceProfiles[sourceIndex].model != .unknown,
+              remoteDeviceProfiles[sourceIndex].model == remoteDeviceProfiles[targetIndex].model
+        else { return false }
+
+        let sourceModel = remoteDeviceProfiles[sourceIndex].model
+        let isSourceSelected = sourceProfileID == selectedRemoteProfileID
+        let sourceBindings = isSourceSelected ? buttonBindings : remoteDeviceProfiles[sourceIndex].mappings.parsedButtonBindings
+        let sourceShortcuts = isSourceSelected ? buttonShortcuts : remoteDeviceProfiles[sourceIndex].mappings.parsedButtonShortcuts
+        let sourceDeliveryModes = isSourceSelected ? buttonShortcutDeliveryModes : remoteDeviceProfiles[sourceIndex].mappings.parsedButtonShortcutDeliveryModes
+        let sourceAppIDs = isSourceSelected ? buttonApplicationProfileIDs : remoteDeviceProfiles[sourceIndex].mappings.parsedButtonApplicationProfileIDs
+        let sourceURLs = isSourceSelected ? buttonURLs : remoteDeviceProfiles[sourceIndex].mappings.parsedButtonURLs
+        let sourcePhraseTexts = isSourceSelected ? buttonPhraseTexts : remoteDeviceProfiles[sourceIndex].mappings.parsedButtonPhraseTexts
+        let sourceSecondary = isSourceSelected ? secondaryButtonBindings : remoteDeviceProfiles[sourceIndex].mappings.parsedSecondaryButtonBindings
+
+        withMappingEdit {
+            if targetProfileID == selectedRemoteProfileID {
+                buttonBindings = sourceBindings
+                buttonShortcuts = sourceShortcuts
+                buttonShortcutDeliveryModes = sourceDeliveryModes
+                buttonApplicationProfileIDs = sourceAppIDs
+                buttonURLs = sourceURLs
+                buttonPhraseTexts = sourcePhraseTexts
+                secondaryButtonBindings = sourceSecondary
+            } else {
+                let targetAppProfiles = remoteDeviceProfiles[targetIndex].mappings.parsedApplicationButtonProfiles
+                remoteDeviceProfiles[targetIndex].mappings = RemoteDeviceMappings(
+                    buttonBindings: sourceBindings,
+                    buttonShortcuts: sourceShortcuts,
+                    buttonShortcutDeliveryModes: sourceDeliveryModes,
+                    buttonApplicationProfileIDs: sourceAppIDs,
+                    buttonURLs: sourceURLs,
+                    buttonPhraseTexts: sourcePhraseTexts,
+                    secondaryButtonBindings: sourceSecondary,
+                    applicationButtonProfiles: targetAppProfiles
+                )
+            }
+            pruneAllMatchingApplicationOverrides(for: targetProfileID)
+        }
+        AppLogger.shared.write(
+            "SETTINGS MAPPING copied scope=default model=\(sourceModel.rawValue) " +
+                "from=\(sourceProfileID) to=\(targetProfileID)"
+        )
+        return true
     }
 
     var sortedApplicationButtonProfiles: [(bundleID: String, profile: ApplicationButtonProfile)] {

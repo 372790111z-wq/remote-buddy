@@ -148,4 +148,172 @@ struct RemoteMappingIndependenceTests {
         #expect(AppSettings.defaultMappings(for: .t1Remote).parsedButtonBindings.count == 7)
         #expect(AppSettings.defaultMappings(for: .rc003).parsedButtonBindings.count == 12)
     }
+
+    @Test func copyingApplicationProfileOverwritesOnlyTargetAppOnSameModelRemote() throws {
+        let values = EphemeralUserDefaults()
+        let settings = AppSettings(defaults: values)
+        let officeID = settings.registerBluetoothRemote(identifier: UUID(), model: .chromecastVoiceRemote)
+        let homeID = settings.registerBluetoothRemote(identifier: UUID(), model: .chromecastVoiceRemote)
+        let otherModelID = settings.registerBluetoothRemote(identifier: UUID(), model: .rc003)
+
+        let appBundleID = "com.example.editor"
+        let untouchedBundleID = "com.example.browser"
+
+        // Configure office remote: base OK=copy, app override OK=paste, doubleClick=enter.
+        settings.selectRemoteProfile(officeID)
+        settings.setBaseBinding(.init(action: .commandCopy, shortcut: nil), for: .ok, trigger: .singleClick, profileID: officeID)
+        settings.addApplicationButtonProfile(bundleID: appBundleID, name: "Editor")
+        settings.setApplicationScopedAction(.init(action: .commandPaste, shortcut: nil), bundleID: appBundleID, button: .ok, trigger: .singleClick)
+        settings.setApplicationScopedAction(.init(action: .returnKey, shortcut: nil), bundleID: appBundleID, button: .ok, trigger: .doubleClick)
+
+        // Configure home remote with an existing override for the same app and another untouched app.
+        settings.selectRemoteProfile(homeID)
+        settings.addApplicationButtonProfile(bundleID: appBundleID, name: "Old Editor")
+        settings.setApplicationScopedAction(.init(action: .escape, shortcut: nil), bundleID: appBundleID, button: .ok, trigger: .singleClick)
+        settings.addApplicationButtonProfile(bundleID: untouchedBundleID, name: "Browser")
+        settings.setApplicationScopedAction(.init(action: .commandSave, shortcut: nil), bundleID: untouchedBundleID, button: .ok, trigger: .singleClick)
+        settings.setBaseBinding(.init(action: .space, shortcut: nil), for: .ok, trigger: .singleClick, profileID: homeID)
+
+        // Reject invalid copies: different model, same remote, unknown model, missing app, missing profile.
+        let unknownA = settings.registerBluetoothRemote(identifier: UUID(), model: .unknown)
+        let unknownB = settings.registerBluetoothRemote(identifier: UUID(), model: .unknown)
+        settings.selectRemoteProfile(unknownA)
+        settings.addApplicationButtonProfile(bundleID: appBundleID, name: "Editor")
+        #expect(!settings.copyApplicationButtonProfile(bundleID: appBundleID, from: unknownA, to: unknownB))
+        #expect(!settings.copyApplicationButtonProfile(bundleID: appBundleID, from: officeID, to: otherModelID))
+        #expect(!settings.copyApplicationButtonProfile(bundleID: appBundleID, from: officeID, to: officeID))
+        #expect(!settings.copyApplicationButtonProfile(bundleID: "com.example.missing", from: officeID, to: homeID))
+        #expect(!settings.copyApplicationButtonProfile(bundleID: appBundleID, from: officeID, to: UUID()))
+
+        // Copy from office -> home.
+        #expect(settings.copyApplicationButtonProfile(bundleID: appBundleID, from: officeID, to: homeID))
+
+        let reloaded = AppSettings(defaults: values)
+        // Home app override is overwritten with office's config.
+        let copiedProfile = try #require(reloaded.applicationButtonProfiles(for: homeID)[appBundleID])
+        #expect(copiedProfile.name == "Editor")
+        #expect(copiedProfile.action(for: .ok, trigger: .singleClick)?.action == .commandPaste)
+        #expect(copiedProfile.action(for: .ok, trigger: .doubleClick)?.action == .returnKey)
+        // Home's untouched app and base mapping are preserved.
+        #expect(reloaded.applicationButtonProfiles(for: homeID)[untouchedBundleID]?.action(for: .ok, trigger: .singleClick)?.action == .commandSave)
+        #expect(reloaded.configuredAction(for: .ok, trigger: .singleClick, profileID: homeID, applicationScope: .disabled).action == .space)
+        // Office remains untouched.
+        #expect(reloaded.configuredAction(for: .ok, trigger: .singleClick, profileID: officeID, applicationScope: .disabled).action == .commandCopy)
+    }
+
+    @Test func copyingBaseMappingsOverwritesTargetDefaultsAndPreservesAppOverrides() throws {
+        let values = EphemeralUserDefaults()
+        let settings = AppSettings(defaults: values)
+        let officeID = settings.registerBluetoothRemote(identifier: UUID(), model: .rc003)
+        let homeID = settings.registerBluetoothRemote(identifier: UUID(), model: .rc003)
+        let otherModelID = settings.registerBluetoothRemote(identifier: UUID(), model: .chromecastVoiceRemote)
+
+        let shortcut = CustomKeyboardShortcut(keyCode: 40, modifierFlags: .command, keyLabel: "K")
+        settings.selectRemoteProfile(officeID)
+        settings.setBaseBinding(.init(action: .commandCopy, shortcut: nil), for: .ok, trigger: .singleClick, profileID: officeID)
+        settings.setBaseBinding(
+            .init(action: .customShortcut, shortcut: shortcut, shortcutDeliveryMode: .hidCompatible),
+            for: .back,
+            trigger: .singleClick,
+            profileID: officeID
+        )
+        settings.setBaseBinding(.init(action: .escape, shortcut: nil), for: .ok, trigger: .longPress, profileID: officeID)
+
+        settings.selectRemoteProfile(homeID)
+        let appBundleID = "com.example.notes"
+        settings.addApplicationButtonProfile(bundleID: appBundleID, name: "Notes")
+        // Matches office's new base binding -> should be pruned after copy.
+        settings.setApplicationScopedAction(.init(action: .commandCopy, shortcut: nil), bundleID: appBundleID, button: .ok, trigger: .singleClick)
+        // Differs from office's new base binding -> should be preserved.
+        settings.setApplicationScopedAction(.init(action: .returnKey, shortcut: nil), bundleID: appBundleID, button: .ok, trigger: .doubleClick)
+
+        // Reject different-model, unknown-model, or self copy.
+        let unknownA = settings.registerBluetoothRemote(identifier: UUID(), model: .unknown)
+        let unknownB = settings.registerBluetoothRemote(identifier: UUID(), model: .unknown)
+        #expect(!settings.copyBaseButtonMappings(from: unknownA, to: unknownB))
+        #expect(!settings.copyBaseButtonMappings(from: officeID, to: otherModelID))
+        #expect(!settings.copyBaseButtonMappings(from: officeID, to: officeID))
+
+        settings.selectRemoteProfile(officeID)
+        #expect(settings.copyBaseButtonMappings(from: officeID, to: homeID))
+
+        let reloaded = AppSettings(defaults: values)
+        #expect(reloaded.configuredAction(for: .ok, trigger: .singleClick, profileID: homeID, applicationScope: .disabled).action == .commandCopy)
+        let copiedBack = reloaded.configuredAction(for: .back, trigger: .singleClick, profileID: homeID, applicationScope: .disabled)
+        #expect(copiedBack.action == .customShortcut)
+        #expect(copiedBack.shortcut == shortcut)
+        #expect(copiedBack.shortcutDeliveryMode == .hidCompatible)
+        #expect(reloaded.configuredAction(for: .ok, trigger: .longPress, profileID: homeID, applicationScope: .disabled).action == .escape)
+
+        let homeNotes = try #require(reloaded.applicationButtonProfiles(for: homeID)[appBundleID])
+        #expect(homeNotes.action(for: .ok, trigger: .singleClick) == nil)
+        #expect(homeNotes.action(for: .ok, trigger: .doubleClick)?.action == .returnKey)
+    }
+
+    @Test func copyingBaseMappingsToSelectedRemoteUpdatesLiveBindings() throws {
+        let values = EphemeralUserDefaults()
+        let settings = AppSettings(defaults: values)
+        let officeID = settings.registerBluetoothRemote(identifier: UUID(), model: .rc003)
+        let homeID = settings.registerBluetoothRemote(identifier: UUID(), model: .rc003)
+
+        let shortcut = CustomKeyboardShortcut(keyCode: 40, modifierFlags: .command, keyLabel: "K")
+        settings.selectRemoteProfile(officeID)
+        settings.setBaseBinding(.init(action: .commandCopy, shortcut: nil), for: .ok, trigger: .singleClick, profileID: officeID)
+        settings.setBaseBinding(
+            .init(action: .customShortcut, shortcut: shortcut, shortcutDeliveryMode: .hidCompatible),
+            for: .back,
+            trigger: .singleClick,
+            profileID: officeID
+        )
+        settings.setBaseBinding(.init(action: .escape, shortcut: nil), for: .ok, trigger: .longPress, profileID: officeID)
+
+        // Select the target remote so copyBaseButtonMappings exercises the live selected-profile branch.
+        settings.selectRemoteProfile(homeID)
+        let appBundleID = "com.example.notes"
+        settings.addApplicationButtonProfile(bundleID: appBundleID, name: "Notes")
+        settings.setApplicationScopedAction(.init(action: .commandCopy, shortcut: nil), bundleID: appBundleID, button: .ok, trigger: .singleClick)
+        settings.setApplicationScopedAction(.init(action: .returnKey, shortcut: nil), bundleID: appBundleID, button: .ok, trigger: .doubleClick)
+
+        #expect(settings.copyBaseButtonMappings(from: officeID, to: homeID))
+
+        // Live @Published bindings on the selected remote update immediately.
+        #expect(settings.buttonBindings[.ok] == .commandCopy)
+        #expect(settings.buttonBindings[.back] == .customShortcut)
+        #expect(settings.buttonShortcuts[.back] == shortcut)
+        #expect(settings.buttonShortcutDeliveryModes[.back] == .hidCompatible)
+        #expect(settings.configuredAction(for: .ok, trigger: .longPress).action == .escape)
+        #expect(settings.applicationButtonProfiles[appBundleID]?.action(for: .ok, trigger: .singleClick) == nil)
+        #expect(settings.applicationButtonProfiles[appBundleID]?.action(for: .ok, trigger: .doubleClick)?.action == .returnKey)
+
+        // Changes also persist across reload.
+        let reloaded = AppSettings(defaults: values)
+        #expect(reloaded.configuredAction(for: .ok, trigger: .singleClick, profileID: homeID, applicationScope: .disabled).action == .commandCopy)
+        #expect(reloaded.configuredAction(for: .back, trigger: .singleClick, profileID: homeID, applicationScope: .disabled).shortcut == shortcut)
+        #expect(reloaded.configuredAction(for: .ok, trigger: .longPress, profileID: homeID, applicationScope: .disabled).action == .escape)
+    }
+
+    @Test func copyMappingLocalizationKeysResolveInBothLanguages() {
+        let defaults = EphemeralUserDefaults()
+        let localization = LocalizationStore(settings: AppSettings(defaults: defaults))
+        let keys = [
+            "button_mapping.copy.action",
+            "button_mapping.copy.confirm.action",
+            "button_mapping.copy.confirm.default_title",
+            "button_mapping.copy.confirm.default_message",
+            "button_mapping.copy.confirm.app_title",
+            "button_mapping.copy.confirm.app_message",
+            "button_mapping.copy.success.default",
+            "button_mapping.copy.success.app",
+            "button_mapping.copy.failure",
+        ]
+        for key in keys {
+            localization.select(.english)
+            let en = localization.text(key)
+            localization.select(.simplifiedChinese)
+            let zh = localization.text(key)
+            #expect(en != key)
+            #expect(zh != key)
+            #expect(en != zh)
+        }
+    }
 }
