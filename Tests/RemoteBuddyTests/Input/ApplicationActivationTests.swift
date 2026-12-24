@@ -4,53 +4,88 @@ import Testing
 
 @Suite("Application activation")
 struct ApplicationActivationTests {
-    final class Recorder: @unchecked Sendable {
-        var delays: [TimeInterval] = []
-        var works: [@Sendable () -> Void] = []
+    // The injected queues run synchronously in these tests.
+    final class Harness: @unchecked Sendable {
+        var frontmostPID: pid_t? = 10
+        var scheduled: [@Sendable () -> Void] = []
+        var background: [@Sendable () -> Void] = []
         var requestedPIDs: [pid_t] = []
+
+        func enqueueFallback(
+            pid: pid_t,
+            request: ApplicationActivationRequests.Request,
+            requests: ApplicationActivationRequests
+        ) {
+            KeyboardInjector.ensureFrontmost(
+                pid: pid,
+                request: request,
+                requests: requests,
+                frontmostPID: { self.frontmostPID },
+                requestFrontmost: { pid in
+                    self.requestedPIDs.append(pid)
+                    return true
+                },
+                schedule: { _, work in self.scheduled.append(work) },
+                runInBackground: { work in self.background.append(work) }
+            )
+        }
     }
 
-    final class Flag: @unchecked Sendable {
-        var value: Bool
-        init(_ value: Bool) { self.value = value }
+    @Test func fallbackRunsOnlyWhenOriginalAppIsStillFrontmost() {
+        let requests = ApplicationActivationRequests()
+        let harness = Harness()
+        let request = requests.begin(frontmostPID: 10)
+        harness.enqueueFallback(pid: 20, request: request, requests: requests)
+
+        harness.frontmostPID = 20
+        harness.scheduled.removeFirst()()
+        #expect(harness.background.isEmpty)
+
+        harness.enqueueFallback(pid: 20, request: request, requests: requests)
+        harness.frontmostPID = 30
+        harness.scheduled.removeFirst()()
+        #expect(harness.background.isEmpty)
+
+        harness.enqueueFallback(pid: 20, request: request, requests: requests)
+        harness.frontmostPID = 10
+        harness.scheduled.removeFirst()()
+        #expect(harness.requestedPIDs.isEmpty)
+        #expect(harness.background.count == 1)
+        harness.background.removeFirst()()
+        #expect(harness.requestedPIDs == [20])
     }
 
-    /// A background app's `openApplication` activation can be declined by the system; the
-    /// Accessibility frontmost request must then run once, but never when the target is
-    /// already frontmost.
-    @Test func frontmostFallbackRunsOnlyWhenTargetStayedInBackground() {
-        let recorder = Recorder()
-        let frontmost = Flag(true)
-        let schedule: @Sendable (TimeInterval, @escaping @Sendable () -> Void) -> Void = { delay, work in
-            recorder.delays.append(delay)
-            recorder.works.append(work)
-        }
-        let requestFrontmost: @Sendable (pid_t) -> Bool = { pid in
-            recorder.requestedPIDs.append(pid)
-            return true
-        }
+    @Test func switchingAwayAndBackCancelsFallback() {
+        let requests = ApplicationActivationRequests()
+        let harness = Harness()
+        let request = requests.begin(frontmostPID: 10)
+        harness.enqueueFallback(pid: 20, request: request, requests: requests)
 
-        KeyboardInjector.ensureFrontmost(
-            pid: 4_242,
-            delay: 0.2,
-            isFrontmost: { frontmost.value },
-            requestFrontmost: requestFrontmost,
-            schedule: schedule
-        )
-        #expect(recorder.delays == [0.2])
-        recorder.works[0]()
-        #expect(recorder.requestedPIDs.isEmpty)
+        requests.recordFrontmostPID(30)
+        requests.recordFrontmostPID(10)
+        harness.scheduled.removeFirst()()
+        #expect(harness.background.isEmpty)
+        #expect(harness.requestedPIDs.isEmpty)
+    }
 
-        frontmost.value = false
-        KeyboardInjector.ensureFrontmost(
-            pid: 4_242,
-            isFrontmost: { frontmost.value },
-            requestFrontmost: requestFrontmost,
-            schedule: schedule
-        )
-        #expect(recorder.delays == [0.2, 0.2])
-        #expect(recorder.requestedPIDs.isEmpty)
-        recorder.works[1]()
-        #expect(recorder.requestedPIDs == [4_242])
+    @Test func newerLaunchSupersedesScheduledAndQueuedFallbacks() {
+        let requests = ApplicationActivationRequests()
+        let harness = Harness()
+        let first = requests.begin(frontmostPID: 10)
+        harness.enqueueFallback(pid: 20, request: first, requests: requests)
+        harness.enqueueFallback(pid: 20, request: first, requests: requests)
+        harness.scheduled.removeFirst()()
+        #expect(harness.background.count == 1)
+
+        let second = requests.begin(frontmostPID: 10)
+        harness.scheduled.removeFirst()()
+        #expect(harness.background.count == 1)
+        harness.background.removeFirst()()
+        #expect(harness.requestedPIDs.isEmpty)
+
+        harness.enqueueFallback(pid: 30, request: second, requests: requests)
+        harness.scheduled.removeFirst()()
+        harness.background.removeFirst()()
+        #expect(harness.requestedPIDs == [30])
     }
 }
