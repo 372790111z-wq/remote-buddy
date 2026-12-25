@@ -148,13 +148,143 @@ struct ShortcutSequenceTests {
 
     @Test func sequenceRequiresBothStepsBeforePostingAnything() {
         var posted: [Posted] = []
-        #expect(KeyboardInjector.send(.customShortcutSequence, shortcut: nil, secondaryShortcut: Self.standaloneFn,
+        #expect(!KeyboardInjector.send(.customShortcutSequence, shortcut: nil, secondaryShortcut: Self.standaloneFn,
             accessibilityTrusted: { true }, secureInputEnabled: { false },
             shortcutEventPoster: { posted.append(Posted($0)); return true }, shortcutHardwareFlags: { [] }))
         #expect(!KeyboardInjector.send(.customShortcutSequence, shortcut: Self.commandControlD,
             accessibilityTrusted: { true }, secureInputEnabled: { false },
             shortcutEventPoster: { posted.append(Posted($0)); return true }, shortcutHardwareFlags: { [] }))
         #expect(posted.isEmpty)
+    }
+
+    private final class SendableBoolRecorder: @unchecked Sendable {
+        var values: [Bool] = []
+        func append(_ value: Bool) { values.append(value) }
+    }
+
+    @Test func sequenceChecksAccessibilityOnceForZeroDelaySequence() {
+        var trustChecks = 0
+        var keyStates: [(code: CGKeyCode, pressed: Bool)] = []
+        let sent = KeyboardInjector.send(
+            .customShortcutSequence,
+            shortcut: StandaloneKeyboardModifier.leftCommand.shortcut,
+            secondaryShortcut: Self.standaloneFn,
+            secondaryShortcutDelayMs: 0,
+            accessibilityTrusted: { trustChecks += 1; return true },
+            secureInputEnabled: { false },
+            keyStatePoster: { code, pressed, _ in
+                keyStates.append((code, pressed))
+                return true
+            },
+            shortcutHardwareFlags: { [] }
+        )
+        #expect(sent)
+        #expect(trustChecks == 1)
+        #expect(keyStates.map(\.code) == [55, 55, 63, 63])
+        #expect(keyStates.map(\.pressed) == [true, false, true, false])
+    }
+
+    @Test func sequenceWithPositiveDelaySchedulesSecondStepAndReportsCompletion() {
+        var keyStates: [(code: CGKeyCode, pressed: Bool)] = []
+        var scheduledDelays: [TimeInterval] = []
+        var scheduledBlocks: [() -> Void] = []
+        let completionResults = SendableBoolRecorder()
+        let sent = KeyboardInjector.send(
+            .customShortcutSequence,
+            shortcut: StandaloneKeyboardModifier.leftCommand.shortcut,
+            secondaryShortcut: Self.standaloneFn,
+            secondaryShortcutDelayMs: 50,
+            accessibilityTrusted: { true },
+            secureInputEnabled: { false },
+            keyStatePoster: { code, pressed, _ in
+                keyStates.append((code, pressed))
+                return true
+            },
+            shortcutHardwareFlags: { [] },
+            sequenceCompletion: { completionResults.append($0) },
+            sequenceDelayScheduler: { delay, work in
+                scheduledDelays.append(delay)
+                scheduledBlocks.append(work)
+            }
+        )
+        #expect(sent)
+        #expect(keyStates.map(\.code) == [55, 55])
+        #expect(keyStates.map(\.pressed) == [true, false])
+        #expect(scheduledDelays == [0.05])
+        #expect(completionResults.values.isEmpty)
+
+        scheduledBlocks.first?()
+        #expect(keyStates.map(\.code) == [55, 55, 63, 63])
+        #expect(keyStates.map(\.pressed) == [true, false, true, false])
+        #expect(completionResults.values == [true])
+    }
+
+    @Test func sequenceWithPositiveDelayAbortsSecondStepWhenSecureInputOrAccessibilityChanges() {
+        var secureInput = false
+        var trusted = true
+        var keyStates: [CGKeyCode] = []
+        var scheduledBlocks: [() -> Void] = []
+        let completionResults = SendableBoolRecorder()
+
+        let sentBeforeSecureInput = KeyboardInjector.send(
+            .customShortcutSequence,
+            shortcut: StandaloneKeyboardModifier.leftCommand.shortcut,
+            secondaryShortcut: Self.standaloneFn,
+            secondaryShortcutDelayMs: 20,
+            accessibilityTrusted: { trusted },
+            secureInputEnabled: { secureInput },
+            keyStatePoster: { code, _, _ in keyStates.append(code); return true },
+            shortcutHardwareFlags: { [] },
+            sequenceCompletion: { completionResults.append($0) },
+            sequenceDelayScheduler: { _, work in scheduledBlocks.append(work) }
+        )
+        #expect(sentBeforeSecureInput)
+        #expect(keyStates == [55, 55])
+        secureInput = true
+        scheduledBlocks.removeFirst()()
+        #expect(keyStates == [55, 55])
+        #expect(completionResults.values == [false])
+
+        secureInput = false
+        keyStates.removeAll()
+        let sentBeforeTrustLoss = KeyboardInjector.send(
+            .customShortcutSequence,
+            shortcut: StandaloneKeyboardModifier.leftCommand.shortcut,
+            secondaryShortcut: Self.standaloneFn,
+            secondaryShortcutDelayMs: 20,
+            accessibilityTrusted: { trusted },
+            secureInputEnabled: { secureInput },
+            keyStatePoster: { code, _, _ in keyStates.append(code); return true },
+            shortcutHardwareFlags: { [] },
+            sequenceCompletion: { completionResults.append($0) },
+            sequenceDelayScheduler: { _, work in scheduledBlocks.append(work) }
+        )
+        #expect(sentBeforeTrustLoss)
+        #expect(keyStates == [55, 55])
+        trusted = false
+        scheduledBlocks.removeFirst()()
+        #expect(keyStates == [55, 55])
+        #expect(completionResults.values == [false, false])
+    }
+
+    @Test func sequenceWithPositiveDelayDoesNotScheduleSecondStepWhenFirstFails() {
+        var scheduledCount = 0
+        let completionResults = SendableBoolRecorder()
+        let sent = KeyboardInjector.send(
+            .customShortcutSequence,
+            shortcut: StandaloneKeyboardModifier.leftCommand.shortcut,
+            secondaryShortcut: Self.standaloneFn,
+            secondaryShortcutDelayMs: 50,
+            accessibilityTrusted: { true },
+            secureInputEnabled: { false },
+            keyStatePoster: { _, pressed, _ in !pressed },
+            shortcutHardwareFlags: { [] },
+            sequenceCompletion: { completionResults.append($0) },
+            sequenceDelayScheduler: { _, _ in scheduledCount += 1 }
+        )
+        #expect(!sent)
+        #expect(scheduledCount == 0)
+        #expect(completionResults.values.isEmpty)
     }
 
     @Test func sequenceIgnoresHIDCompatibleDeliveryMode() {

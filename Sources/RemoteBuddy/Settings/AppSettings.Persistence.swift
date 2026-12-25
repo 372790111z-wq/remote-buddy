@@ -237,6 +237,7 @@ extension AppSettings {
             buttonShortcuts: buttonShortcuts,
             buttonShortcutDeliveryModes: buttonShortcutDeliveryModes,
             buttonSecondaryShortcuts: buttonSecondaryShortcuts,
+            buttonSecondaryShortcutDelaysMs: buttonSecondaryShortcutDelaysMs,
             buttonApplicationProfileIDs: buttonApplicationProfileIDs,
             buttonURLs: buttonURLs,
             buttonPhraseTexts: buttonPhraseTexts,

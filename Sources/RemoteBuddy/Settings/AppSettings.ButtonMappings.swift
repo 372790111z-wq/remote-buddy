@@ -25,6 +25,7 @@ extension AppSettings {
                         self.buttonShortcuts = [:]
                         self.buttonShortcutDeliveryModes = [:]
                         self.buttonSecondaryShortcuts = [:]
+                        self.buttonSecondaryShortcutDelaysMs = [:]
                         self.buttonApplicationProfileIDs = [:]
                         self.buttonURLs = [:]
                         self.buttonPhraseTexts = [:]
@@ -72,6 +73,7 @@ extension AppSettings {
             }
             if action != .customShortcutSequence {
                 buttonSecondaryShortcuts.removeValue(forKey: button)
+                buttonSecondaryShortcutDelaysMs.removeValue(forKey: button)
             }
             if action != .textSnippet {
                 buttonPhraseTexts.removeValue(forKey: button)
@@ -373,6 +375,7 @@ extension AppSettings {
                         buttonShortcuts: mappings.parsedButtonShortcuts,
                         buttonShortcutDeliveryModes: mappings.parsedButtonShortcutDeliveryModes,
                         buttonSecondaryShortcuts: mappings.parsedButtonSecondaryShortcuts,
+                        buttonSecondaryShortcutDelaysMs: mappings.parsedButtonSecondaryShortcutDelaysMs,
                         buttonApplicationProfileIDs: parsedAppIDs,
                         buttonURLs: mappings.parsedButtonURLs,
                         buttonPhraseTexts: mappings.parsedButtonPhraseTexts,
@@ -453,11 +456,13 @@ extension AppSettings {
             ) { _, saved in saved }
             let shortcuts = profile.mappings.parsedButtonShortcuts
             let secondaryShortcuts = profile.mappings.parsedButtonSecondaryShortcuts
+            let secondaryShortcutDelaysMs = profile.mappings.parsedButtonSecondaryShortcutDelaysMs
             if trigger == .singleClick {
                 return ConfiguredButtonAction(
                     action: bindings[button] ?? .disabled,
                     shortcut: shortcuts[button],
                     secondaryShortcut: secondaryShortcuts[button],
+                    secondaryShortcutDelayMs: secondaryShortcutDelaysMs[button],
                     shortcutDeliveryMode: profile.mappings.parsedButtonShortcutDeliveryModes[button],
                     applicationProfileID: profile.mappings.parsedButtonApplicationProfileIDs[button],
                     urlString: profile.mappings.parsedButtonURLs[button],
@@ -477,6 +482,7 @@ extension AppSettings {
                 action: buttonBindings[button] ?? .disabled,
                 shortcut: buttonShortcuts[button],
                 secondaryShortcut: buttonSecondaryShortcuts[button],
+                secondaryShortcutDelayMs: buttonSecondaryShortcutDelaysMs[button],
                 shortcutDeliveryMode: buttonShortcutDeliveryModes[button],
                 applicationProfileID: applicationProfileID(for: button),
                 urlString: urlString(for: button),
@@ -561,6 +567,7 @@ extension AppSettings {
             buttonShortcuts = profile.mappings.parsedButtonShortcuts
             buttonShortcutDeliveryModes = profile.mappings.parsedButtonShortcutDeliveryModes
             buttonSecondaryShortcuts = profile.mappings.parsedButtonSecondaryShortcuts
+            buttonSecondaryShortcutDelaysMs = profile.mappings.parsedButtonSecondaryShortcutDelaysMs
             buttonApplicationProfileIDs = profile.mappings.parsedButtonApplicationProfileIDs
             buttonURLs = profile.mappings.parsedButtonURLs
             buttonPhraseTexts = profile.mappings.parsedButtonPhraseTexts
@@ -899,6 +906,8 @@ extension AppSettings {
 
         var bindings = secondaryButtonBindings[button] ?? [:]
         let shortcut = bindings[trigger]?.shortcut
+        let secondaryShortcut = action == .customShortcutSequence ? bindings[trigger]?.secondaryShortcut : nil
+        let secondaryShortcutDelayMs = action == .customShortcutSequence ? bindings[trigger]?.secondaryShortcutDelayMs : nil
         let shortcutDeliveryMode = action == .customShortcut ? bindings[trigger]?.shortcutDeliveryMode : nil
         let applicationProfileID = bindings[trigger]?.applicationProfileID
         let urlString = bindings[trigger]?.urlString
@@ -906,6 +915,8 @@ extension AppSettings {
         bindings[trigger] = ConfiguredButtonAction(
             action: action,
             shortcut: shortcut,
+            secondaryShortcut: secondaryShortcut,
+            secondaryShortcutDelayMs: secondaryShortcutDelayMs,
             shortcutDeliveryMode: shortcutDeliveryMode,
             applicationProfileID: applicationProfileID,
             urlString: urlString,
@@ -957,6 +968,7 @@ extension AppSettings {
             buttonShortcuts = [:]
             buttonShortcutDeliveryModes = [:]
             buttonSecondaryShortcuts = [:]
+            buttonSecondaryShortcutDelaysMs = [:]
             buttonApplicationProfileIDs = [:]
             buttonURLs = [:]
             buttonPhraseTexts = [:]
@@ -1005,6 +1017,7 @@ extension AppSettings {
             buttonShortcuts: mappings.parsedButtonShortcuts,
             buttonShortcutDeliveryModes: mappings.parsedButtonShortcutDeliveryModes,
             buttonSecondaryShortcuts: mappings.parsedButtonSecondaryShortcuts,
+            buttonSecondaryShortcutDelaysMs: mappings.parsedButtonSecondaryShortcutDelaysMs,
             buttonApplicationProfileIDs: mappings.parsedButtonApplicationProfileIDs,
             buttonURLs: mappings.parsedButtonURLs,
             buttonPhraseTexts: mappings.parsedButtonPhraseTexts,

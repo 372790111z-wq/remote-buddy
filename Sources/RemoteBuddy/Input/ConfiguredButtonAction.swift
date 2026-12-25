@@ -24,10 +24,29 @@ enum ShortcutDeliveryMode: String, Codable, Equatable, Hashable, Sendable {
     case hidCompatible = "hid_compatible"
 }
 
+enum ShortcutSequenceDelayPolicy {
+    static let defaultDelayMs = 0
+    static let minimumDelayMs = 0
+    static let maximumDelayMs = 5_000
+    static let presetDelaysMs = [0, 5, 20, 50, 100, 200, 500]
+
+    static func clamped(_ raw: Int?) -> Int {
+        guard let raw else { return defaultDelayMs }
+        return min(maximumDelayMs, max(minimumDelayMs, raw))
+    }
+
+    static func storedValue(_ raw: Int?, action: ButtonAction) -> Int? {
+        guard action == .customShortcutSequence else { return nil }
+        let value = clamped(raw)
+        return value > defaultDelayMs ? value : nil
+    }
+}
+
 struct ConfiguredButtonAction: Codable, Equatable {
     var action: ButtonAction
     var shortcut: CustomKeyboardShortcut?
     var secondaryShortcut: CustomKeyboardShortcut?
+    var secondaryShortcutDelayMs: Int?
     var shortcutDeliveryMode: ShortcutDeliveryMode?
     var applicationProfileID: UUID?
     var urlString: String?
@@ -37,6 +56,7 @@ struct ConfiguredButtonAction: Codable, Equatable {
         case action
         case shortcut
         case secondaryShortcut
+        case secondaryShortcutDelayMs
         case shortcutDeliveryMode
         case applicationProfileID
         case urlString
@@ -52,10 +72,19 @@ struct ConfiguredButtonAction: Codable, Equatable {
         storedShortcutDeliveryMode ?? .standard
     }
 
+    var storedSecondaryShortcutDelayMs: Int? {
+        ShortcutSequenceDelayPolicy.storedValue(secondaryShortcutDelayMs, action: action)
+    }
+
+    var effectiveSecondaryShortcutDelayMs: Int {
+        ShortcutSequenceDelayPolicy.clamped(action == .customShortcutSequence ? secondaryShortcutDelayMs : nil)
+    }
+
     init(
         action: ButtonAction,
         shortcut: CustomKeyboardShortcut?,
         secondaryShortcut: CustomKeyboardShortcut? = nil,
+        secondaryShortcutDelayMs: Int? = nil,
         shortcutDeliveryMode: ShortcutDeliveryMode? = nil,
         applicationProfileID: UUID? = nil,
         urlString: String? = nil,
@@ -64,6 +93,10 @@ struct ConfiguredButtonAction: Codable, Equatable {
         self.action = action
         self.shortcut = shortcut
         self.secondaryShortcut = secondaryShortcut
+        self.secondaryShortcutDelayMs = ShortcutSequenceDelayPolicy.storedValue(
+            secondaryShortcutDelayMs,
+            action: action
+        )
         self.shortcutDeliveryMode = shortcutDeliveryMode
         self.applicationProfileID = applicationProfileID
         self.urlString = urlString
@@ -79,6 +112,7 @@ struct ConfiguredButtonAction: Codable, Equatable {
             action: action,
             shortcut: values.decodeIfPresent(CustomKeyboardShortcut.self, forKey: .shortcut),
             secondaryShortcut: values.decodeIfPresent(CustomKeyboardShortcut.self, forKey: .secondaryShortcut),
+            secondaryShortcutDelayMs: values.decodeIfPresent(Int.self, forKey: .secondaryShortcutDelayMs),
             shortcutDeliveryMode: values.decodeIfPresent(ShortcutDeliveryMode.self, forKey: .shortcutDeliveryMode),
             applicationProfileID: values.decodeIfPresent(UUID.self, forKey: .applicationProfileID),
             urlString: values.decodeIfPresent(String.self, forKey: .urlString),
@@ -102,6 +136,7 @@ struct ConfiguredButtonAction: Codable, Equatable {
             action: action,
             shortcut: normalizedShortcut,
             secondaryShortcut: normalizedSecondaryShortcut,
+            secondaryShortcutDelayMs: storedSecondaryShortcutDelayMs,
             shortcutDeliveryMode: storedShortcutDeliveryMode,
             applicationProfileID: action == .openCustomApplication ? applicationProfileID : nil,
             urlString: action == .openURL ? CustomActionURLPolicy.normalizedInput(urlString) : nil,

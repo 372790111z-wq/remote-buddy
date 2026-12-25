@@ -56,6 +56,20 @@ extension SettingsView {
         saveMappingBinding(configured, button: button, trigger: trigger)
     }
 
+    func setMappingSecondaryShortcutDelayMs(
+        _ delayMs: Int,
+        for button: RemoteButton,
+        trigger: ButtonTrigger
+    ) {
+        var configured = mappingConfiguration(for: button, trigger: trigger)
+        configured.action = .customShortcutSequence
+        configured.secondaryShortcutDelayMs = ShortcutSequenceDelayPolicy.storedValue(
+            delayMs,
+            action: .customShortcutSequence
+        )
+        saveMappingBinding(configured, button: button, trigger: trigger)
+    }
+
     func setMappingApplicationProfileID(_ id: UUID?, for button: RemoteButton, trigger: ButtonTrigger) {
         var configured = mappingConfiguration(for: button, trigger: trigger)
         configured.applicationProfileID = id

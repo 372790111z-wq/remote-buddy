@@ -64,7 +64,10 @@ extension BridgeAppModel {
         }
         let isAsyncAppLaunch = sender == nil && canOpenApp
         let isAsyncTextSnippet = sender == nil && configured.action == .textSnippet
-        let isAsyncFeedback = isAsyncAppLaunch || isAsyncTextSnippet
+        let isAsyncShortcutSequence = sender == nil
+            && configured.action == .customShortcutSequence
+            && configured.effectiveSecondaryShortcutDelayMs > 0
+        let isAsyncFeedback = isAsyncAppLaunch || isAsyncTextSnippet || isAsyncShortcutSequence
         let feedbackGate = ActionFeedbackCompletionGate()
         let presentsSuccess = !settings.hideAllActionFeedback
             && !settings.hideSuccessActionFeedback
@@ -185,6 +188,15 @@ extension BridgeAppModel {
                 )
             }
         }
+        let sequenceCompletion = dispatchCompletion { succeeded in
+            if isAsyncShortcutSequence {
+                record(
+                    succeeded ? .success : .failure(.executionFailed),
+                    succeeded ? nil : failureHandlers(),
+                    nil
+                )
+            }
+        }
         let handled: Bool
         if let sender {
             handled = sender(configured, applicationProfile)
@@ -219,6 +231,7 @@ extension BridgeAppModel {
                 configured.action,
                 shortcut: configured.shortcut,
                 secondaryShortcut: configured.secondaryShortcut,
+                secondaryShortcutDelayMs: configured.effectiveSecondaryShortcutDelayMs,
                 shortcutDeliveryMode: configured.effectiveShortcutDeliveryMode,
                 applicationProfile: applicationProfile,
                 applicationURL: presetApplicationURL,
@@ -228,7 +241,8 @@ extension BridgeAppModel {
                 customApplicationOpener: customApplicationOpener,
                 urlString: configured.urlString,
                 accessibilityTrusted: accessibilityTrusted,
-                secureInputEnabled: secureInputEnabled
+                secureInputEnabled: secureInputEnabled,
+                sequenceCompletion: sequenceCompletion
             )
         }
         if !handled {
