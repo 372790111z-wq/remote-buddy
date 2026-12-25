@@ -25,6 +25,14 @@ struct G9N9NSmartToggleTests {
         )
     }
 
+    private func reReadyVirtualAudioOutput(for model: BridgeAppModel) {
+        model.cancelVirtualAudioReleaseIfPending(trigger: "smart_toggle_test_re_ready")
+        if let testDevice = model.audioDevices.first {
+            model.audio.output.simulateReadyForTesting(device: testDevice)
+            model.isAudioOutputReady = true
+        }
+    }
+
     @Test func handsFreeStopEchoWindowOnlyCoversTheFirmwareEcho() {
         #expect(!G9N9NSmartToggleState.isHandsFreeStopEcho(lastStopAt: nil, now: 10))
         #expect(G9N9NSmartToggleState.isHandsFreeStopEcho(lastStopAt: 10, now: 10))
@@ -1483,9 +1491,7 @@ struct G9N9NSmartToggleTests {
 
         // Re-ready the simulated virtual output after `voice_tap_idle` release so headless CI
         // runners without RemoteBuddyMic.driver do not hit host CoreAudio enumeration.
-        if let testDevice = model.audioDevices.first {
-            model.audio.output.simulateReadyForTesting(device: testDevice)
-        }
+        reReadyVirtualAudioOutput(for: model)
 
         // A genuine press after the echo window reopens hands-free as usual.
         clock.advance(to: 6_000)
@@ -1812,9 +1818,7 @@ struct G9N9NSmartToggleTests {
         #expect(keyEdges() == [true, false, true, false])
 
         // Re-ready the simulated virtual output after disconnect/idle release for headless CI.
-        if let testDevice = model.audioDevices.first {
-            model.audio.output.simulateReadyForTesting(device: testDevice)
-        }
+        reReadyVirtualAudioOutput(for: model)
 
         // Next user press after reconnect opens hands-free normally using persisted Capture preference.
         clock.advance(to: 10_000)
@@ -1986,9 +1990,7 @@ struct G9N9NSmartToggleTests {
         #expect(stallNoticeCount == 0)
 
         // Re-ready the simulated virtual output after `voice_tap_idle` release for headless CI.
-        if let testDevice = model.audioDevices.first {
-            model.audio.output.simulateReadyForTesting(device: testDevice)
-        }
+        reReadyVirtualAudioOutput(for: model)
 
         // Pressing voice right away starts a clean new session (not blocked as stop echo).
         clock.advance(to: 5_100)
@@ -2146,9 +2148,7 @@ struct G9N9NSmartToggleTests {
         #expect(keyEdges() == [true, false])
 
         // Re-ready the simulated virtual output after `voice_tap_idle` release for headless CI.
-        if let testDevice = model.audioDevices.first {
-            model.audio.output.simulateReadyForTesting(device: testDevice)
-        }
+        reReadyVirtualAudioOutput(for: model)
 
         // Next remote press starts a brand-new in-sync recording normally.
         clock.advance(to: 4_000)
@@ -2325,9 +2325,7 @@ struct G9N9NSmartToggleTests {
         #expect(!uBridge.captureModePreferenceRestoredUnconfirmed)
         #expect(!uModel.settings.prefersCaptureModeMicrophoneOpen(forBluetoothIdentifier: uID))
 
-        if let testDevice = uModel.audioDevices.first {
-            uModel.audio.output.simulateReadyForTesting(device: testDevice)
-        }
+        reReadyVirtualAudioOutput(for: uModel)
 
         // Advance past the 2 s cancelled-open suppression window from reopen_timeout (6_210).
         uClock.advance(to: 9_000)
