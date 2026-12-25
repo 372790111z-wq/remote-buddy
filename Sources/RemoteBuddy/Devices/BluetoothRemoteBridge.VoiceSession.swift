@@ -856,6 +856,8 @@ extension BluetoothRemoteBridge {
                 return
             }
             if !streaming,
+               candidateFamily == .googleATVV,
+               hostMicrophoneOpenUsedCaptureMode,
                hostMicrophoneOpenSentAt != nil,
                !localMicrophoneCloseRequested {
                 AppLogger.shared.write(

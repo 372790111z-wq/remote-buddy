@@ -66,6 +66,7 @@ extension BridgeAppModel {
                   self.longRecordingGeneration == generation,
                   !self.voiceSession.isActive
             else { return }
+            self.longRecordingBridge?.clearUnconfirmedCaptureModePreferenceIfNeeded()
             self.stopLongRecording(reason: "open_timeout")
         }
         longRecordingOpenTimer = timer

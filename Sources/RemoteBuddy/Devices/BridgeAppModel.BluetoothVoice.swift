@@ -14,6 +14,7 @@ extension BridgeAppModel {
     private func cancelPendingBluetoothVoiceStart(for identifier: UUID) {
         guard voiceSession.pendingStart.cancel(ifOwnedBy: identifier) else { return }
         voiceSession.stopRequested = false
+        voiceSession.bluetoothVoiceHasNonZeroSample = false
     }
 
     func bluetoothBridgeDidStartVoice(_ bridge: BluetoothRemoteBridge) {

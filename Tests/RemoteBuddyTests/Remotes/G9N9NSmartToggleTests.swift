@@ -2057,6 +2057,34 @@ struct G9N9NSmartToggleTests {
         #expect(keyEdges() == [true, false])
     }
 
+    @Test func playbackModeStopWhileHostMicOpenInFlightStillClearsPendingOpen() async throws {
+        let fixture = try makeSmartToggleFixture(
+            voiceButtonMode: .smartToggle,
+            tapModeEnabled: true
+        )
+        let (model, bridge, clock, flushAudio, _, writtenCommands, _) = fixture
+        defer {
+            model.started = false
+            bridge.stop()
+        }
+
+        bridge.simulateControlPacketForTesting(Data([0x04, 0x03, 0x02, 0x35]))
+        await flushAudio()
+        clock.advance(to: 1_090)
+        bridge.simulateControlPacketForTesting(Data([0x00, 0x02]))
+        await flushAudio()
+        clock.advance(to: 1_210) // sends Playback-mode 0C 00
+        #expect(writtenCommands() == [Data([0x0C, 0x00])])
+        #expect(bridge.hostMicrophoneOpenSentAt != nil)
+        #expect(!bridge.hostMicrophoneOpenUsedCaptureMode)
+
+        clock.advance(to: 1_400)
+        bridge.simulateControlPacketForTesting(Data([0x00, 0x02]))
+        await flushAudio()
+        #expect(bridge.hostMicrophoneOpenSentAt == nil)
+        #expect(!bridge.microphoneOpened)
+    }
+
     /// Regression for 2026-12-23 18:19–18:20 phase inversion: if an external tap-mode voice tool
     /// opened `Remote Buddy Mic` (`running == true`) and then stopped on its own (`running == false`,
     /// e.g. user clicked cancel/confirm in the voice tool UI), Remote Buddy must close the remote mic
