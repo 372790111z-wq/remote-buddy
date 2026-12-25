@@ -27,6 +27,7 @@ struct G9N9NSmartToggleTests {
 
     private func reReadyVirtualAudioOutput(for model: BridgeAppModel) {
         model.cancelVirtualAudioReleaseIfPending(trigger: "smart_toggle_test_re_ready")
+        model.audio.output.engineQueue.sync {}
         if let testDevice = model.audioDevices.first {
             model.audio.output.simulateReadyForTesting(device: testDevice)
             model.isAudioOutputReady = true
@@ -2553,5 +2554,23 @@ struct G9N9NSmartToggleTests {
         await flushO()
         #expect(oBridge.streaming)
         #expect(oCommands() == [Data([0x0C, 0x00])])
+    }
+
+    @Test func simulateReadyAfterStopSurvivesQueuedEngineTeardown() {
+        let output = VirtualAudioOutput()
+        let device = AudioDeviceInfo(
+            id: 202,
+            uid: BuddyMicrophoneDevicePolicy.deviceUID,
+            name: "Test Remote Buddy Mic"
+        )
+        for _ in 0..<20 {
+            output.simulateReadyForTesting(device: device)
+            output.stop()
+            output.engineQueue.sync {}
+            output.simulateReadyForTesting(device: device)
+            output.engineQueue.sync {}
+            #expect(output.isReadyForVoicePlayback)
+            #expect(output.actualDevice == device)
+        }
     }
 }
