@@ -188,7 +188,7 @@
 "action.play_pause" = "Play/Pause";
 "action.previous_command_left" = "Previous Track";
 "action.next_command_right" = "Next Track";
-"action.custom_shortcut" = "Custom Shortcut";
+"action.custom_shortcut" = "Shortcut";
 "action.custom_shortcut_sequence" = "Shortcut Sequence";
 "shortcut_sequence.first_step" = "Step 1";
 "shortcut_sequence.second_step" = "Step 2";

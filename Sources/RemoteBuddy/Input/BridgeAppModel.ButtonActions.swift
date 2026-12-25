@@ -27,7 +27,12 @@ extension BridgeAppModel {
         directPhraseInserter: ((
             String,
             @escaping @MainActor @Sendable (String) -> Void
-        ) -> Bool)? = nil
+        ) -> Bool)? = nil,
+        keyStatePoster: @escaping KeyboardInjector.KeyStatePoster = KeyboardInjector.postKeyState,
+        sequenceDelayScheduler: KeyboardInjector.SequenceDelayScheduler = { delay, work in
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
+        },
+        sequenceGate: ApplicationFocusRequestGate? = nil
     ) -> Bool {
         let operationID = UUID().uuidString
         let startedAt = DispatchTime.now().uptimeNanoseconds
@@ -188,13 +193,26 @@ extension BridgeAppModel {
                 )
             }
         }
-        let sequenceCompletion = dispatchCompletion { succeeded in
-            if isAsyncShortcutSequence {
-                record(
-                    succeeded ? .success : .failure(.executionFailed),
-                    succeeded ? nil : failureHandlers(),
-                    nil
-                )
+        let sequenceCompletion: @Sendable (KeyboardInjector.ShortcutSequenceOutcome) -> Void = { outcome in
+            let handle: @MainActor @Sendable () -> Void = {
+                guard isAsyncShortcutSequence else { return }
+                switch outcome {
+                case .succeeded:
+                    record(.success, nil, nil)
+                case .blockedBySecureInput:
+                    record(.failure(.shortcutNotDelivered), failureHandlers(), nil)
+                case .permissionDenied:
+                    record(.failure(.permissionDenied), failureHandlers(), nil)
+                case .superseded:
+                    record(.cancelled, nil, nil)
+                case .failed:
+                    record(.failure(.executionFailed), failureHandlers(), nil)
+                }
+            }
+            if Thread.isMainThread {
+                MainActor.assumeIsolated { handle() }
+            } else {
+                DispatchQueue.main.async { handle() }
             }
         }
         let handled: Bool
@@ -242,7 +260,10 @@ extension BridgeAppModel {
                 urlString: configured.urlString,
                 accessibilityTrusted: accessibilityTrusted,
                 secureInputEnabled: secureInputEnabled,
-                sequenceCompletion: sequenceCompletion
+                keyStatePoster: keyStatePoster,
+                sequenceCompletion: sequenceCompletion,
+                sequenceDelayScheduler: sequenceDelayScheduler,
+                sequenceGate: sequenceGate
             )
         }
         if !handled {

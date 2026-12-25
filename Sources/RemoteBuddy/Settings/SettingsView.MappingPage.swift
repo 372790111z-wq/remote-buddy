@@ -31,6 +31,9 @@ extension SettingsView {
 
     func setMappingAction(_ action: ButtonAction, for button: RemoteButton, trigger: ButtonTrigger) {
         var configured = mappingConfiguration(for: button, trigger: trigger)
+        if configured.action == .toggleTemporaryVoiceShortcut && action == .customShortcutSequence {
+            configured.shortcut = nil
+        }
         configured.action = action
         saveMappingBinding(configured, button: button, trigger: trigger)
     }

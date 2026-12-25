@@ -188,7 +188,7 @@
 "action.play_pause" = "播放 / 暂停";
 "action.previous_command_left" = "上一曲";
 "action.next_command_right" = "下一曲";
-"action.custom_shortcut" = "自定义快捷键";
+"action.custom_shortcut" = "快捷键";
 "action.custom_shortcut_sequence" = "连续快捷键";
 "shortcut_sequence.first_step" = "第一步";
 "shortcut_sequence.second_step" = "第二步";

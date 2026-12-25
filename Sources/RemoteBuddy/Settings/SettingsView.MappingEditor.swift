@@ -301,10 +301,17 @@ private struct InlineShortcutSequenceEditor: View {
         configured.effectiveSecondaryShortcutDelayMs
     }
 
-    private var parsedCustomDelayMs: Int? {
+    private var parsedValidCustomDelayMs: Int? {
         let trimmed = customDelayDraft.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty, let value = Int(trimmed) else { return nil }
-        return ShortcutSequenceDelayPolicy.clamped(value)
+        guard !trimmed.isEmpty, let value = Int(trimmed),
+              (ShortcutSequenceDelayPolicy.minimumDelayMs...ShortcutSequenceDelayPolicy.maximumDelayMs).contains(value)
+        else { return nil }
+        return value
+    }
+
+    private var isCustomDelayInvalid: Bool {
+        let trimmed = customDelayDraft.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !trimmed.isEmpty && parsedValidCustomDelayMs == nil
     }
 
     private var delaySummaryText: String {
@@ -443,7 +450,11 @@ private struct InlineShortcutSequenceEditor: View {
 
     private var inlineDelayPicker: some View {
         VStack(alignment: .leading, spacing: 8) {
-            HStack(spacing: 6) {
+            LazyVGrid(
+                columns: [GridItem(.adaptive(minimum: 56), spacing: 6)],
+                alignment: .leading,
+                spacing: 6
+            ) {
                 ForEach(ShortcutSequenceDelayPolicy.presetDelaysMs, id: \.self) { preset in
                     let selected = effectiveDelayMs == preset
                     Button {
@@ -452,7 +463,7 @@ private struct InlineShortcutSequenceEditor: View {
                         Text("\(preset) ms")
                             .font(.system(size: 11, weight: selected ? .semibold : .medium, design: .rounded))
                             .foregroundStyle(selected ? Color.white : Color.primary)
-                            .padding(.horizontal, 8)
+                            .frame(maxWidth: .infinity)
                             .padding(.vertical, 4)
                             .background(
                                 selected ? Color.accentColor : Color(nsColor: .controlBackgroundColor),
@@ -478,7 +489,7 @@ private struct InlineShortcutSequenceEditor: View {
                     .frame(width: 72)
                     .accessibilityIdentifier("button-mapping.shortcut-sequence.delay.custom-field")
                     .onSubmit {
-                        if let parsed = parsedCustomDelayMs {
+                        if let parsed = parsedValidCustomDelayMs {
                             applyDelay(parsed)
                         }
                     }
@@ -486,20 +497,27 @@ private struct InlineShortcutSequenceEditor: View {
                     .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                 Button(localization.text("shortcut_sequence.delay.apply")) {
-                    if let parsed = parsedCustomDelayMs {
+                    if let parsed = parsedValidCustomDelayMs {
                         applyDelay(parsed)
                     }
                 }
                 .compatibilityButtonStyle(.standard)
-                .disabled(parsedCustomDelayMs == nil)
+                .disabled(parsedValidCustomDelayMs == nil)
                 .accessibilityIdentifier("button-mapping.shortcut-sequence.delay.apply")
                 Spacer(minLength: 0)
             }
 
-            Text(localization.text("shortcut_sequence.delay.range_hint"))
-                .font(.system(size: 11))
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
+            if isCustomDelayInvalid {
+                Label(localization.text("shortcut_sequence.delay.range_hint"), systemImage: "exclamationmark.triangle.fill")
+                    .font(.system(size: 11))
+                    .foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            } else {
+                Text(localization.text("shortcut_sequence.delay.range_hint"))
+                    .font(.system(size: 11))
+                    .foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
         }
         .padding(10)
         .background(Color.primary.opacity(0.03), in: RoundedRectangle(cornerRadius: 8))

@@ -157,9 +157,9 @@ struct ShortcutSequenceTests {
         #expect(posted.isEmpty)
     }
 
-    private final class SendableBoolRecorder: @unchecked Sendable {
-        var values: [Bool] = []
-        func append(_ value: Bool) { values.append(value) }
+    private final class SendableOutcomeRecorder: @unchecked Sendable {
+        var values: [KeyboardInjector.ShortcutSequenceOutcome] = []
+        func append(_ value: KeyboardInjector.ShortcutSequenceOutcome) { values.append(value) }
     }
 
     @Test func sequenceChecksAccessibilityOnceForZeroDelaySequence() {
@@ -176,7 +176,8 @@ struct ShortcutSequenceTests {
                 keyStates.append((code, pressed))
                 return true
             },
-            shortcutHardwareFlags: { [] }
+            shortcutHardwareFlags: { [] },
+            sequenceGate: ApplicationFocusRequestGate()
         )
         #expect(sent)
         #expect(trustChecks == 1)
@@ -188,7 +189,7 @@ struct ShortcutSequenceTests {
         var keyStates: [(code: CGKeyCode, pressed: Bool)] = []
         var scheduledDelays: [TimeInterval] = []
         var scheduledBlocks: [() -> Void] = []
-        let completionResults = SendableBoolRecorder()
+        let completionResults = SendableOutcomeRecorder()
         let sent = KeyboardInjector.send(
             .customShortcutSequence,
             shortcut: StandaloneKeyboardModifier.leftCommand.shortcut,
@@ -205,7 +206,8 @@ struct ShortcutSequenceTests {
             sequenceDelayScheduler: { delay, work in
                 scheduledDelays.append(delay)
                 scheduledBlocks.append(work)
-            }
+            },
+            sequenceGate: ApplicationFocusRequestGate()
         )
         #expect(sent)
         #expect(keyStates.map(\.code) == [55, 55])
@@ -216,7 +218,7 @@ struct ShortcutSequenceTests {
         scheduledBlocks.first?()
         #expect(keyStates.map(\.code) == [55, 55, 63, 63])
         #expect(keyStates.map(\.pressed) == [true, false, true, false])
-        #expect(completionResults.values == [true])
+        #expect(completionResults.values == [.succeeded])
     }
 
     @Test func sequenceWithPositiveDelayAbortsSecondStepWhenSecureInputOrAccessibilityChanges() {
@@ -224,7 +226,7 @@ struct ShortcutSequenceTests {
         var trusted = true
         var keyStates: [CGKeyCode] = []
         var scheduledBlocks: [() -> Void] = []
-        let completionResults = SendableBoolRecorder()
+        let completionResults = SendableOutcomeRecorder()
 
         let sentBeforeSecureInput = KeyboardInjector.send(
             .customShortcutSequence,
@@ -236,14 +238,15 @@ struct ShortcutSequenceTests {
             keyStatePoster: { code, _, _ in keyStates.append(code); return true },
             shortcutHardwareFlags: { [] },
             sequenceCompletion: { completionResults.append($0) },
-            sequenceDelayScheduler: { _, work in scheduledBlocks.append(work) }
+            sequenceDelayScheduler: { _, work in scheduledBlocks.append(work) },
+            sequenceGate: ApplicationFocusRequestGate()
         )
         #expect(sentBeforeSecureInput)
         #expect(keyStates == [55, 55])
         secureInput = true
         scheduledBlocks.removeFirst()()
         #expect(keyStates == [55, 55])
-        #expect(completionResults.values == [false])
+        #expect(completionResults.values == [.blockedBySecureInput])
 
         secureInput = false
         keyStates.removeAll()
@@ -257,19 +260,67 @@ struct ShortcutSequenceTests {
             keyStatePoster: { code, _, _ in keyStates.append(code); return true },
             shortcutHardwareFlags: { [] },
             sequenceCompletion: { completionResults.append($0) },
-            sequenceDelayScheduler: { _, work in scheduledBlocks.append(work) }
+            sequenceDelayScheduler: { _, work in scheduledBlocks.append(work) },
+            sequenceGate: ApplicationFocusRequestGate()
         )
         #expect(sentBeforeTrustLoss)
         #expect(keyStates == [55, 55])
         trusted = false
         scheduledBlocks.removeFirst()()
         #expect(keyStates == [55, 55])
-        #expect(completionResults.values == [false, false])
+        #expect(completionResults.values == [.blockedBySecureInput, .permissionDenied])
+    }
+
+    @Test func sequenceSupersedesPendingSecondStepWhenRetriggered() {
+        let gate = ApplicationFocusRequestGate()
+        var keyStates: [CGKeyCode] = []
+        var scheduledBlocks: [() -> Void] = []
+        let completionResults = SendableOutcomeRecorder()
+
+        let firstSent = KeyboardInjector.send(
+            .customShortcutSequence,
+            shortcut: StandaloneKeyboardModifier.leftCommand.shortcut,
+            secondaryShortcut: Self.standaloneFn,
+            secondaryShortcutDelayMs: 200,
+            accessibilityTrusted: { true },
+            secureInputEnabled: { false },
+            keyStatePoster: { code, _, _ in keyStates.append(code); return true },
+            shortcutHardwareFlags: { [] },
+            sequenceCompletion: { completionResults.append($0) },
+            sequenceDelayScheduler: { _, work in scheduledBlocks.append(work) },
+            sequenceGate: gate
+        )
+        let secondSent = KeyboardInjector.send(
+            .customShortcutSequence,
+            shortcut: StandaloneKeyboardModifier.leftCommand.shortcut,
+            secondaryShortcut: Self.standaloneFn,
+            secondaryShortcutDelayMs: 200,
+            accessibilityTrusted: { true },
+            secureInputEnabled: { false },
+            keyStatePoster: { code, _, _ in keyStates.append(code); return true },
+            shortcutHardwareFlags: { [] },
+            sequenceCompletion: { completionResults.append($0) },
+            sequenceDelayScheduler: { _, work in scheduledBlocks.append(work) },
+            sequenceGate: gate
+        )
+        #expect(firstSent && secondSent)
+        #expect(scheduledBlocks.count == 2)
+        #expect(keyStates == [55, 55, 55, 55])
+
+        // First scheduled Step 2 is superseded and does not post Fn.
+        scheduledBlocks[0]()
+        #expect(keyStates == [55, 55, 55, 55])
+        #expect(completionResults.values == [.superseded])
+
+        // Latest scheduled Step 2 runs normally.
+        scheduledBlocks[1]()
+        #expect(keyStates == [55, 55, 55, 55, 63, 63])
+        #expect(completionResults.values == [.superseded, .succeeded])
     }
 
     @Test func sequenceWithPositiveDelayDoesNotScheduleSecondStepWhenFirstFails() {
         var scheduledCount = 0
-        let completionResults = SendableBoolRecorder()
+        let completionResults = SendableOutcomeRecorder()
         let sent = KeyboardInjector.send(
             .customShortcutSequence,
             shortcut: StandaloneKeyboardModifier.leftCommand.shortcut,
@@ -280,7 +331,8 @@ struct ShortcutSequenceTests {
             keyStatePoster: { _, pressed, _ in !pressed },
             shortcutHardwareFlags: { [] },
             sequenceCompletion: { completionResults.append($0) },
-            sequenceDelayScheduler: { _, _ in scheduledCount += 1 }
+            sequenceDelayScheduler: { _, _ in scheduledCount += 1 },
+            sequenceGate: ApplicationFocusRequestGate()
         )
         #expect(!sent)
         #expect(scheduledCount == 0)

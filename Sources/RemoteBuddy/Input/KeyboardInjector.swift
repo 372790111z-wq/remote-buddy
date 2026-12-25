@@ -23,12 +23,20 @@ enum KeyboardInjector {
     typealias SystemKeyPoster = (Int32) -> Void
     typealias SequenceDelayScheduler = (TimeInterval, @escaping @Sendable () -> Void) -> Void
 
+    enum ShortcutSequenceOutcome: Equatable, Sendable {
+        case succeeded
+        case failed
+        case blockedBySecureInput
+        case permissionDenied
+        case superseded
+    }
+
     private final class SequenceStepClosure: @unchecked Sendable {
         let run: () -> Void
         init(_ run: @escaping () -> Void) { self.run = run }
     }
 
-
+    private static let shortcutSequenceGate = ApplicationFocusRequestGate()
     private static let transientAppSwitcher = AppSwitcherSession()
 
     struct AccessibilityTextCandidate: Equatable {
@@ -194,10 +202,11 @@ enum KeyboardInjector {
         hidShortcutSession: HIDCompatibleShortcutSession = .shared,
         hidShortcutEventPoster: @escaping (CGEvent) -> Bool = ShortcutEventSequence.postHID,
         shortcutHardwareFlags rawShortcutFlags: @escaping () -> CGEventFlags = KeyboardHardwareModifierPolicy.currentForMappedAction,
-        sequenceCompletion: @escaping @Sendable (Bool) -> Void = { _ in },
+        sequenceCompletion: @escaping @Sendable (ShortcutSequenceOutcome) -> Void = { _ in },
         sequenceDelayScheduler: SequenceDelayScheduler = { delay, work in
             DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: work)
-        }
+        },
+        sequenceGate: ApplicationFocusRequestGate? = nil
     ) -> Bool {
         guard action != .disabled else { return true }
         let usesHIDDelivery = action == .customShortcut && shortcutDeliveryMode == .hidCompatible
@@ -387,10 +396,13 @@ enum KeyboardInjector {
             // Both steps use standard event delivery so the first shortcut is fully
             // released before the second one starts.
             guard let firstShortcut = shortcut, let secondShortcut = secondaryShortcut else { return false }
+            let activeGate = sequenceGate ?? shortcutSequenceGate
+            let generation = activeGate.begin()
             let delayMs = ShortcutSequenceDelayPolicy.clamped(secondaryShortcutDelayMs)
             let firstSuccess = sendCustomShortcutStep(
                 firstShortcut,
                 usesHIDDelivery: false,
+                sequenceStep: 1,
                 keyPoster: keyPoster,
                 keyStatePoster: keyStatePoster,
                 modifierReleaseRecovery: modifierReleaseRecovery,
@@ -408,6 +420,7 @@ enum KeyboardInjector {
                 let secondSuccess = sendCustomShortcutStep(
                     secondShortcut,
                     usesHIDDelivery: false,
+                    sequenceStep: 2,
                     keyPoster: keyPoster,
                     keyStatePoster: keyStatePoster,
                     modifierReleaseRecovery: modifierReleaseRecovery,
@@ -418,25 +431,31 @@ enum KeyboardInjector {
                     rawShortcutFlags: rawShortcutFlags
                 )
                 AppLogger.shared.write(
-                    "SHORTCUT SEQUENCE submitted delay_ms=0 step1_success=true step2_success=\(secondSuccess)"
+                    "SHORTCUT SEQUENCE completed delay_ms=0 step1_success=true step2_success=\(secondSuccess)"
                 )
                 return secondSuccess
             }
             AppLogger.shared.write("SHORTCUT SEQUENCE scheduled step=2 delay_ms=\(delayMs)")
             let step2 = SequenceStepClosure {
+                guard activeGate.isCurrent(generation) else {
+                    AppLogger.shared.write("SHORTCUT SEQUENCE superseded step=2 delay_ms=\(delayMs)")
+                    sequenceCompletion(.superseded)
+                    return
+                }
                 guard !secureInputEnabled() else {
                     AppLogger.shared.write("SHORTCUT SEQUENCE aborted step=2 reason=secure_input delay_ms=\(delayMs)")
-                    sequenceCompletion(false)
+                    sequenceCompletion(.blockedBySecureInput)
                     return
                 }
                 guard accessibilityTrusted() else {
                     AppLogger.shared.write("SHORTCUT SEQUENCE aborted step=2 reason=accessibility_revoked delay_ms=\(delayMs)")
-                    sequenceCompletion(false)
+                    sequenceCompletion(.permissionDenied)
                     return
                 }
                 let secondSuccess = sendCustomShortcutStep(
                     secondShortcut,
                     usesHIDDelivery: false,
+                    sequenceStep: 2,
                     keyPoster: keyPoster,
                     keyStatePoster: keyStatePoster,
                     modifierReleaseRecovery: modifierReleaseRecovery,
@@ -447,9 +466,9 @@ enum KeyboardInjector {
                     rawShortcutFlags: rawShortcutFlags
                 )
                 AppLogger.shared.write(
-                    "SHORTCUT SEQUENCE submitted delay_ms=\(delayMs) step1_success=true step2_success=\(secondSuccess)"
+                    "SHORTCUT SEQUENCE completed delay_ms=\(delayMs) step1_success=true step2_success=\(secondSuccess)"
                 )
-                sequenceCompletion(secondSuccess)
+                sequenceCompletion(secondSuccess ? .succeeded : .failed)
             }
             sequenceDelayScheduler(TimeInterval(delayMs) / 1000.0) {
                 step2.run()
@@ -484,6 +503,7 @@ enum KeyboardInjector {
     private static func sendCustomShortcutStep(
         _ shortcut: CustomKeyboardShortcut,
         usesHIDDelivery: Bool,
+        sequenceStep: Int? = nil,
         keyPoster: KeyPoster,
         keyStatePoster: @escaping KeyStatePoster,
         modifierReleaseRecovery: StandaloneModifierReleaseRecovery,
@@ -493,6 +513,7 @@ enum KeyboardInjector {
         shortcutHardwareFlags: @escaping () -> CGEventFlags,
         rawShortcutFlags: @escaping () -> CGEventFlags
     ) -> Bool {
+        let logPrefix = sequenceStep.map { "SHORTCUT SEQUENCE step=\($0)" } ?? "SHORTCUT ACTION"
         let eventFlags = shortcut.cgEventFlags
         if shortcut.standaloneModifier != nil {
             guard modifierReleaseRecovery.permitsPress(CGKeyCode(shortcut.keyCode)) else { return false }
@@ -505,13 +526,13 @@ enum KeyboardInjector {
             if !released {
                 released = keyStatePoster(CGKeyCode(shortcut.keyCode), false, [])
                 if !released {
-                    AppLogger.shared.write("SHORTCUT ACTION cleanup_failed standalone=true recovery=scheduled")
+                    AppLogger.shared.write("\(logPrefix) cleanup_failed standalone=true recovery=scheduled")
                     modifierReleaseRecovery.recover(CGKeyCode(shortcut.keyCode), post: keyStatePoster)
                 }
             }
             let submitted = pressed && released
             AppLogger.shared.write(
-                "SHORTCUT ACTION submitted key_code=\(shortcut.keyCode) " +
+                "\(logPrefix) submitted key_code=\(shortcut.keyCode) " +
                     "modifier_flags=\(eventFlags.rawValue) standalone=true " +
                     "success=\(submitted)"
             )
@@ -535,7 +556,7 @@ enum KeyboardInjector {
         }
         keyPoster(CGKeyCode(shortcut.keyCode), eventFlags)
         AppLogger.shared.write(
-            "SHORTCUT ACTION submitted key_code=\(shortcut.keyCode) " +
+            "\(logPrefix) submitted key_code=\(shortcut.keyCode) " +
                 "modifier_flags=\(eventFlags.rawValue) standalone=false"
         )
         return true
