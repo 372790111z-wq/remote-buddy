@@ -26,12 +26,14 @@ struct G9N9NSmartToggleTests {
     }
 
     private func reReadyVirtualAudioOutput(for model: BridgeAppModel) {
+        #expect(model.voiceTapSession.phase == .idle)
         model.cancelVirtualAudioReleaseIfPending(trigger: "smart_toggle_test_re_ready")
         model.audio.output.engineQueue.sync {}
         if let testDevice = model.audioDevices.first {
             model.audio.output.simulateReadyForTesting(device: testDevice)
             model.isAudioOutputReady = true
         }
+        #expect(model.audio.output.isReadyForVoicePlayback)
     }
 
     @Test func handsFreeStopEchoWindowOnlyCoversTheFirmwareEcho() {
@@ -2326,10 +2328,10 @@ struct G9N9NSmartToggleTests {
         #expect(!uBridge.captureModePreferenceRestoredUnconfirmed)
         #expect(!uModel.settings.prefersCaptureModeMicrophoneOpen(forBluetoothIdentifier: uID))
 
-        reReadyVirtualAudioOutput(for: uModel)
-
-        // Advance past the 2 s cancelled-open suppression window from reopen_timeout (6_210).
+        // Advance past the 2 s cancelled-open suppression window from reopen_timeout (6_210)
+        // and let voiceTapSession finish its stop tap + voice_tap_idle release.
         uClock.advance(to: 9_000)
+        reReadyVirtualAudioOutput(for: uModel)
         uBridge.simulateControlPacketForTesting(Data([0x04, 0x03, 0x02, 0x38]))
         await flushU()
         uClock.advance(to: 9_090)
