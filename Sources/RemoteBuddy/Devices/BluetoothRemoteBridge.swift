@@ -284,6 +284,9 @@ final class BluetoothRemoteBridge: NSObject {
     var hostOpenedStream = false
     /// Set once this connection answered only the Capture-mode `MIC_OPEN` fallback.
     var prefersCaptureModeMicrophoneOpen = false
+    /// True when `prefersCaptureModeMicrophoneOpen` was restored from persisted settings
+    /// on this connection and has not yet been confirmed by a Capture-mode `AUDIO_START`.
+    var captureModePreferenceRestoredUnconfirmed = false
     /// Set when a `short_tap_stop_echo` (`04 03 02`) is ignored before host `MIC_OPEN`,
     /// so reopen waits for its trailing `00 02` instead of sending `MIC_OPEN` mid-bounce.
     var awaitingShortTapEchoStop = false

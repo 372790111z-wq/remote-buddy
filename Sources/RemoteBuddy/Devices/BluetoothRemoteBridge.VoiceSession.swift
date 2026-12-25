@@ -25,6 +25,7 @@ extension BluetoothRemoteBridge {
             // Remembered from an earlier connection: open in Capture mode straight away so
             // the first hands-free reopen after a relaunch has no 1 s silent fallback gap.
             prefersCaptureModeMicrophoneOpen = true
+            captureModePreferenceRestoredUnconfirmed = true
             AppLogger.shared.write("ATVV MIC_OPEN capture_mode_restored")
         }
         let useCaptureMode = prefersCaptureModeMicrophoneOpen
@@ -39,6 +40,7 @@ extension BluetoothRemoteBridge {
         }
         localMicrophoneCloseRequested = false
         cancelledMicrophoneOpenAt = nil
+        clearIgnoredPreReadyStreamState()
         microphoneOpened = true
         hostMicrophoneOpenSentAt = nowUptime()
         hostMicrophoneOpenUsedCaptureMode = useCaptureMode
@@ -272,16 +274,23 @@ extension BluetoothRemoteBridge {
         audioStallWatchdog = nil
     }
 
-    /// Immediately ends an active Capture-mode voice stream when another HID button on G9N9N
-    /// interrupts remote audio DMA, so the host dictation session stops cleanly right away
-    /// instead of waiting for the 2-second audio-stall error banner.
     func clearIgnoredPreReadyStreamState() {
         ignoredPreReadyStreamSessionID = nil
         ignoredPreReadyStreamAt = nil
         ignoredPreReadyStreamCloseSent = false
     }
 
-    func stopStreamForHIDButtonInterruption() {
+    func clearUnconfirmedCaptureModePreferenceIfNeeded() {
+        guard captureModePreferenceRestoredUnconfirmed else { return }
+        captureModePreferenceRestoredUnconfirmed = false
+        prefersCaptureModeMicrophoneOpen = false
+        settings.setPrefersCaptureModeMicrophoneOpen(false, forBluetoothIdentifier: deviceIdentifier)
+        AppLogger.shared.write("ATVV MIC_OPEN capture_mode_unlearned reason=reopen_timeout")
+    }
+
+    /// Immediately ends an active voice stream from a local trigger (HID button interruption
+    /// or external virtual mic client stop) without waiting for the 2-second audio-stall watchdog.
+    func stopStreamLocally() {
         _ = requestMicrophoneClose()
         if streaming {
             stopStreaming(reason: .localStop)
@@ -683,10 +692,13 @@ extension BluetoothRemoteBridge {
             let pendingHostOpen = !streaming && hostMicrophoneOpenSentAt != nil
             let answersHostOpen = isAnswerToHostMicrophoneOpen(interaction: incomingInteraction)
             if answersHostOpen {
-                if hostMicrophoneOpenUsedCaptureMode, !prefersCaptureModeMicrophoneOpen {
-                    prefersCaptureModeMicrophoneOpen = true
-                    settings.setPrefersCaptureModeMicrophoneOpen(true, forBluetoothIdentifier: deviceIdentifier)
-                    AppLogger.shared.write("ATVV MIC_OPEN capture_mode_preferred")
+                if hostMicrophoneOpenUsedCaptureMode {
+                    captureModePreferenceRestoredUnconfirmed = false
+                    if incomingInteraction != 0x00, !prefersCaptureModeMicrophoneOpen {
+                        prefersCaptureModeMicrophoneOpen = true
+                        settings.setPrefersCaptureModeMicrophoneOpen(true, forBluetoothIdentifier: deviceIdentifier)
+                        AppLogger.shared.write("ATVV MIC_OPEN capture_mode_preferred")
+                    }
                 }
                 clearHostMicrophoneOpenRequest()
             }
@@ -732,6 +744,7 @@ extension BluetoothRemoteBridge {
                 sessionID = receivedSessionID
                 if let explicitSessionID { activeStreamSessionID = explicitSessionID }
                 receivedCaptureContinuationInCurrentStream = true
+                scheduleAudioStallWatchdog()
                 AppLogger.shared.write(
                     "ATVV STREAM_START capture_continuation session=\(receivedSessionID)"
                 )
@@ -1076,9 +1089,10 @@ extension BluetoothRemoteBridge {
               )
         else {
             if !microphoneClosePending,
-               ignoredPreReadyStreamAt == nil,
                !capabilitiesConfirmed || currentGeneration().map({ !lifecycle.acceptsProtocolData(generation: $0) }) == true {
-                ignoredPreReadyStreamSessionID = 0
+                if ignoredPreReadyStreamSessionID == nil {
+                    ignoredPreReadyStreamSessionID = 0
+                }
                 ignoredPreReadyStreamAt = nowUptime()
                 ignoredPreReadyStreamCloseSent = false
             }
@@ -1095,18 +1109,20 @@ extension BluetoothRemoteBridge {
         cancelledMicrophoneOpenAt = nil
         if !streaming {
             let receivedAt = nowUptime()
-            if let ignoredAt = ignoredPreReadyStreamAt {
+            if hostMicrophoneOpenSentAt == nil, let ignoredAt = ignoredPreReadyStreamAt {
                 if ATVVSessionGate.shouldIgnoreTruncatedPreReadyStream(
                     ignoredAt: ignoredAt,
                     now: receivedAt
                 ) {
                     if !ignoredPreReadyStreamCloseSent {
-                        ignoredPreReadyStreamCloseSent = true
                         let ignoredSession = ignoredPreReadyStreamSessionID ?? 0
                         let submission = submitControlWrite(ATVVProtocol.microphoneClose(
                             version: capabilities.version,
                             sessionID: ignoredSession
                         ))
+                        if submission.isAccepted {
+                            ignoredPreReadyStreamCloseSent = true
+                        }
                         AppLogger.shared.write(
                             "ATVV AUDIO ignored_truncated_pre_ready_stream session=\(ignoredSession) " +
                                 "bytes=\(data.count) close_written=\(submission.isAccepted)"
@@ -1114,6 +1130,8 @@ extension BluetoothRemoteBridge {
                     }
                     return
                 }
+                clearIgnoredPreReadyStreamState()
+            } else if hostMicrophoneOpenSentAt != nil {
                 clearIgnoredPreReadyStreamState()
             }
             let cooldown = ATVVSessionGate.audioAfterStopCooldown(

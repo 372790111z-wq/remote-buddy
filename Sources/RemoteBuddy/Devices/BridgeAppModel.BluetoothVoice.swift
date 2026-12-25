@@ -54,7 +54,16 @@ extension BridgeAppModel {
             AppLogger.shared.write("ATVV STREAM ignored reason=hands_free_stop_echo")
             return
         }
-        if let smartToggleOwner = smartToggle.ownerBridgeID, smartToggleOwner != identifier {
+        let canPreemptSmartToggleOwner: Bool
+        switch smartToggle.phase {
+        case .awaitingReopen, .handsFreeActive, .closing:
+            canPreemptSmartToggleOwner = true
+        case .idle, .physicalPressed:
+            canPreemptSmartToggleOwner = false
+        }
+        if canPreemptSmartToggleOwner,
+           let smartToggleOwner = smartToggle.ownerBridgeID,
+           smartToggleOwner != identifier {
             // A physical press on another remote takes over the hands-free session: the
             // owner ends (its stop tap precedes the new start in tap mode) instead of
             // leaving the new remote silently rejected until the owner is stopped.
@@ -221,7 +230,6 @@ extension BridgeAppModel {
             voiceSession.bluetoothVoiceTraceModel = model
             voiceSession.bluetoothVoiceDecodedBatchCount = 0
             voiceSession.bluetoothVoiceDecodedSampleCount = 0
-            voiceSession.bluetoothVoiceHasNonZeroSample = false
             resetCurrentVoiceSampleReceipt()
             voiceSession.bluetoothVoiceEnqueueFailureCount = 0
             voiceSession.bluetoothVoiceTraceRoute = "none"
@@ -477,9 +485,16 @@ extension BridgeAppModel {
             1,
             Int((bridge.audioStallTimeout ?? BluetoothRemoteBridge.defaultAudioStallTimeout).rounded())
         )
-        let virtualMicClientAlreadyStopped = smartToggle.ownerBridgeID == identifier
-            && smartToggle.observedVirtualMicClientActive
-            && isCompanionVirtualMicInputRunning() == false
+        let virtualMicClientAlreadyStopped: Bool
+        if smartToggle.ownerBridgeID == identifier,
+           smartToggle.observedVirtualMicClientActive,
+           let stoppedAt = smartToggle.virtualMicClientStoppedAt,
+           stop.at - stoppedAt >= Self.virtualMicClientStoppedDebounce,
+           isCompanionVirtualMicInputRunning() == false {
+            virtualMicClientAlreadyStopped = true
+        } else {
+            virtualMicClientAlreadyStopped = false
+        }
         let suppressStopTap = (smartToggle.ownerBridgeID == identifier && smartToggle.suppressNextTapStopOnClose)
             || virtualMicClientAlreadyStopped
         if smartToggle.ownerBridgeID == identifier {

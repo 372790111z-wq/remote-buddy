@@ -48,6 +48,7 @@ final class VoiceSessionRuntime {
     func end() {
         activeDeviceIdentifier = nil
         loggedBluetoothVoiceAudioDeviceIdentifier = nil
+        bluetoothVoiceHasNonZeroSample = false
         isActive = false
         pendingStart.cancel()
         stopRequested = false

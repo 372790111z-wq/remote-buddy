@@ -588,7 +588,7 @@ extension HIDRemoteMonitor {
             )
         }
 
-        if let onButtonPressProcessed, !pressedButtons.isEmpty {
+        if let onButtonPressProcessed, let profileID, !pressedButtons.isEmpty {
             for usage in pressed.sorted() {
                 if let button = RemoteButton.usageMap[usage] {
                     onButtonPressProcessed(profileID, button)

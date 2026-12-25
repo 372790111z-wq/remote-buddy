@@ -13,6 +13,10 @@ final class G9N9NSmartToggleController {
     /// True once the companion virtual microphone input (`Remote Buddy Mic`) has been
     /// observed actively running during this session (e.g. a dictation tool opened it).
     var observedVirtualMicClientActive = false
+    /// Uptime when `Remote Buddy Mic` transitioned from running (`true`) to stopped (`false`),
+    /// cleared whenever it resumes (`true`), so stop-tap suppression uses the same 250 ms
+    /// blip tolerance as the debounce timer.
+    var virtualMicClientStoppedAt: TimeInterval?
     /// Owner and uptime of the hands-free session most recently ended by a remote stop.
     var lastHandsFreeStop: (bridgeID: UUID, at: TimeInterval)?
     /// Uptime when the current hands-free segment became active.
@@ -48,6 +52,7 @@ final class G9N9NSmartToggleController {
         cancelTimers()
         suppressNextTapStopOnClose = false
         observedVirtualMicClientActive = false
+        virtualMicClientStoppedAt = nil
         handsFreeEnteredAt = nil
         prematureStopRecoveryCount = 0
         bridge = nil

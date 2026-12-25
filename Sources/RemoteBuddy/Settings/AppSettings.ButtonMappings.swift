@@ -649,10 +649,11 @@ extension AppSettings {
 
     func setPrefersCaptureModeMicrophoneOpen(_ preferred: Bool, forBluetoothIdentifier identifier: UUID?) {
         guard let identifier,
-              let index = remoteDeviceProfiles.firstIndex(where: { $0.bluetoothIdentifier == identifier }),
-              remoteDeviceProfiles[index].prefersCaptureModeMicrophoneOpen != preferred
+              let index = remoteDeviceProfiles.firstIndex(where: { $0.bluetoothIdentifier == identifier })
         else { return }
-        remoteDeviceProfiles[index].prefersCaptureModeMicrophoneOpen = preferred
+        let stored: Bool? = preferred ? true : nil
+        guard remoteDeviceProfiles[index].prefersCaptureModeMicrophoneOpen != stored else { return }
+        remoteDeviceProfiles[index].prefersCaptureModeMicrophoneOpen = stored
         AppLogger.shared.write(
             "SETTINGS MIC_OPEN_MODE capture_preferred=\(preferred) identifier=\(identifier.uuidString)"
         )

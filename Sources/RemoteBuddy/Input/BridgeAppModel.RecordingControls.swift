@@ -233,7 +233,8 @@ extension BridgeAppModel {
         }
         guard let bridge = smartToggle.bridge,
               bridge.deviceIdentifier == identifier,
-              bridge.prefersCaptureModeMicrophoneOpen
+              (bridge.prefersCaptureModeMicrophoneOpen ||
+                  settings.prefersCaptureModeMicrophoneOpen(forBluetoothIdentifier: bridge.deviceIdentifier))
         else { return }
         if let profileID,
            let bridgeProfileID = remoteProfileID(for: bridge),
@@ -244,7 +245,9 @@ extension BridgeAppModel {
             "G9N9N SMART_TOGGLE stop_on_hid_button button=\(button.rawValue) phase=\(phaseName)"
         )
         if bridge.streaming {
-            bridge.stopStreamForHIDButtonInterruption()
+            _ = smartToggle.state.enterClosing(bridgeID: identifier)
+            cancelG9N9NSmartToggleTimers()
+            bridge.stopStreamLocally()
         } else {
             abortG9N9NSmartToggleSession(reason: "hid_button_interrupted", requestClose: true)
         }
@@ -324,6 +327,7 @@ extension BridgeAppModel {
                   self.smartToggle.isAwaitingReopen,
                   self.smartToggle.generation == generation
             else { return }
+            self.smartToggle.bridge?.clearUnconfirmedCaptureModePreferenceIfNeeded()
             self.abortG9N9NSmartToggleSession(reason: "reopen_timeout", requestClose: true)
         }
     }
@@ -380,11 +384,16 @@ extension BridgeAppModel {
         guard usesTapMode, smartToggle.isActive else { return }
         if isRunning {
             smartToggle.observedVirtualMicClientActive = true
+            smartToggle.virtualMicClientStoppedAt = nil
             if smartToggle.clientStoppedDebounceTimer != nil {
                 smartToggle.clientStoppedDebounceTimer?.cancel()
                 smartToggle.clientStoppedDebounceTimer = nil
             }
             return
+        }
+        if smartToggle.observedVirtualMicClientActive && smartToggle.virtualMicClientStoppedAt == nil {
+            smartToggle.virtualMicClientStoppedAt = smartToggle.bridge?.nowUptime()
+                ?? ProcessInfo.processInfo.systemUptime
         }
         guard smartToggle.observedVirtualMicClientActive,
               case .handsFreeActive = smartToggle.phase,
@@ -404,14 +413,19 @@ extension BridgeAppModel {
                 return
             }
             self.smartToggle.suppressNextTapStopOnClose = true
-            AppLogger.shared.write(
-                "G9N9N SMART_TOGGLE stopping reason=virtual_mic_client_stopped suppress_stop_tap=true"
-            )
             if let bridge = self.smartToggle.bridge,
                bridge.deviceIdentifier == bridgeID,
                bridge.streaming {
-                bridge.stopStreamForHIDButtonInterruption()
+                _ = self.smartToggle.state.enterClosing(bridgeID: bridgeID)
+                self.cancelG9N9NSmartToggleTimers()
+                AppLogger.shared.write(
+                    "G9N9N SMART_TOGGLE stopping reason=virtual_mic_client_stopped suppress_stop_tap=true"
+                )
+                bridge.stopStreamLocally()
             } else {
+                AppLogger.shared.write(
+                    "G9N9N SMART_TOGGLE stopping reason=virtual_mic_client_stopped suppress_stop_tap=true"
+                )
                 self.abortG9N9NSmartToggleSession(
                     reason: "virtual_mic_client_stopped",
                     requestClose: true,

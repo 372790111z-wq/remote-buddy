@@ -560,6 +560,7 @@ extension BluetoothRemoteBridge {
         clearIgnoredPreReadyStreamState()
         resetSession(reason: reason)
         prefersCaptureModeMicrophoneOpen = false
+        captureModePreferenceRestoredUnconfirmed = false
         audioDecoder.reset(peripheral: true)
     }
 
